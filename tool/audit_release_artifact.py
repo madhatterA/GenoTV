@@ -9,9 +9,11 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import zipfile
 from collections.abc import Iterator
 
@@ -96,6 +98,112 @@ def check_apple(platform: str, payload: list[tuple[str, bytes]]) -> None:
         raise RuntimeError("Apple bundle identifier did not match exactly one GenoTV app bundle")
 
 
+def sensitive_findings(name: str, data: bytes, markers: list[bytes]) -> int:
+    return int(
+        any(marker in data or marker.decode(errors="ignore") in name for marker in markers)
+        or any(pattern.search(data) or pattern.search(name.encode()) for pattern in SECRET_MARKERS)
+    )
+
+
+def file_findings(name: str, path: pathlib.Path, markers: list[bytes]) -> int:
+    carry = b""
+    with path.open("rb") as stream:
+        while chunk := stream.read(4 * 1024 * 1024):
+            data = carry + chunk
+            if sensitive_findings(name, data, markers):
+                return 1
+            carry = data[-1024:]
+    return sensitive_findings(name, carry, markers)
+
+
+def sha256_file(path: pathlib.Path) -> bytes:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").digest()
+
+
+def environment_markers() -> list[bytes]:
+    markers = list(PATH_MARKERS)
+    markers.extend(
+        value.encode()
+        for key in ("HOME", "GITHUB_WORKSPACE", "RUNNER_TEMP", "USERPROFILE")
+        if (value := os.environ.get(key))
+    )
+    markers.extend(marker.decode().encode("utf-16le") for marker in tuple(markers))
+    return markers
+
+
+def audit_dmg(path: pathlib.Path) -> tuple[int, list[tuple[str, bytes]], int]:
+    markers = environment_markers()
+    subprocess.run(["hdiutil", "verify", "-quiet", str(path)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with tempfile.TemporaryDirectory(prefix="genotv-dmg-audit-") as temporary:
+        mount = pathlib.Path(temporary) / "mount"
+        mount.mkdir()
+        subprocess.run(
+            ["hdiutil", "attach", "-quiet", "-readonly", "-nobrowse", "-mountpoint", str(mount), str(path)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            if not (mount / "Runner.app").is_dir() or not (mount / "Applications").is_symlink():
+                raise RuntimeError("DMG must contain Runner.app and an Applications shortcut")
+            entries = 0
+            findings = 0
+            plists = []
+            for file in mount.rglob("*"):
+                if not file.is_file():
+                    continue
+                name = file.relative_to(mount).as_posix()
+                entries += 1
+                findings += file_findings(name, file, markers)
+                if name.endswith("Runner.app/Info.plist") or name.endswith("Runner.app/Contents/Info.plist"):
+                    plists.append((name, file.read_bytes()))
+            dmg_findings = file_findings(path.name, path, markers)
+            return entries, plists, findings + dmg_findings
+        finally:
+            subprocess.run(["hdiutil", "detach", "-quiet", str(mount)], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def audit_installer(installer: pathlib.Path, source: pathlib.Path) -> int:
+    with installer.open("rb") as package:
+        if package.read(2) != b"MZ":
+            raise RuntimeError("Windows installer is not a PE executable")
+    markers = environment_markers()
+    if file_findings(installer.name, installer, markers):
+        raise RuntimeError("Windows installer contains a private path or credential marker")
+    with tempfile.TemporaryDirectory(prefix="genotv-installer-audit-") as temporary:
+        installed = pathlib.Path(temporary) / "installed"
+        subprocess.run(
+            [str(installer.resolve()), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", f"/DIR={installed}"],
+            check=True,
+            timeout=300,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if not (installed / "video_player.exe").is_file() or not (installed / "flutter_windows.dll").is_file():
+            raise RuntimeError("Windows installer did not install the app executable and Flutter runtime")
+        if not (installed / "data" / "flutter_assets").is_dir():
+            raise RuntimeError("Windows installer did not install Flutter assets")
+        count = 0
+        for file in installed.rglob("*"):
+            if not file.is_file():
+                continue
+            relative = file.relative_to(installed)
+            if file.name.lower().startswith("unins"):
+                if file_findings(relative.as_posix(), file, markers):
+                    raise RuntimeError("Windows uninstaller contains a private path or credential marker")
+                continue
+            source_file = source / relative
+            if not source_file.is_file() or sha256_file(file) != sha256_file(source_file):
+                raise RuntimeError("Windows installer payload differs from the audited build directory")
+            if file_findings(relative.as_posix(), file, markers):
+                raise RuntimeError("Installed Windows payload contains a private path or credential marker")
+            count += 1
+    if count == 0:
+        raise RuntimeError("Windows installer payload is empty")
+    return count
+
+
 def verify_native(path: pathlib.Path, platform: str, label: str, source_commit: str) -> None:
     checksum = pathlib.Path(str(path) + ".sha256")
     expected_archive_hash = checksum.read_text().split()[0]
@@ -106,12 +214,23 @@ def verify_native(path: pathlib.Path, platform: str, label: str, source_commit: 
         if manifest_member is None:
             raise RuntimeError("native artifact manifest is missing")
         manifest = json.load(manifest_member)
-        if (manifest.get("platform"), manifest.get("label"), manifest.get("source_commit")) != (
-            platform,
-            label,
-            source_commit,
-        ):
+        if manifest.get("platform") != platform or manifest.get("label") != label:
             raise RuntimeError("native artifact provenance does not match this workflow run")
+        if source_commit and manifest.get("source_commit") != source_commit:
+            raise RuntimeError("native artifact source commit does not match its producer run")
+        recipes = subprocess.check_output(
+            ["git", "ls-files", "packages/playback/tool", "packages/transport/tool", "packages/cast/tool", "packages/playback/native", "packages/transport/src", "packages/cast/native"],
+            text=True,
+        ).splitlines()
+        recipe_tree = hashlib.sha256(
+            "".join(
+                f"{name}:{hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()}\n"
+                for name in recipes
+                if pathlib.Path(name).is_file()
+            ).encode()
+        ).hexdigest()
+        if manifest.get("recipe_tree_sha256") != recipe_tree:
+            raise RuntimeError("native artifact recipe tree does not match this checkout")
         files = manifest.get("files")
         if not isinstance(files, dict) or not files:
             raise RuntimeError("native artifact file manifest is empty")
@@ -121,18 +240,100 @@ def verify_native(path: pathlib.Path, platform: str, label: str, source_commit: 
                 raise RuntimeError("native artifact staged-file checksum mismatch")
 
 
+def write_hit(value: bool) -> None:
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output:
+        with pathlib.Path(output).open("a", encoding="utf-8") as stream:
+            stream.write(f"hit={'true' if value else 'false'}\n")
+
+
+def reuse_native(run_id: str, platform: str, label: str, branch: str, repository: str) -> None:
+    if not run_id:
+        write_hit(False)
+        return
+    job_names = {
+        "macos": "macos",
+        "ios": "apple-mobile (ios)",
+        "tvos": "apple-mobile (tvos)",
+        "android": "android",
+        "windows": "windows",
+    }
+    temporary = pathlib.Path(os.environ.get("RUNNER_TEMP", ".")) / "native-artifact-reuse"
+    try:
+        metadata = json.loads(
+            subprocess.check_output(
+                [
+                    "gh", "run", "view", run_id, "--repo", repository,
+                    "--json", "databaseId,status,headBranch,headSha,event,workflowName,jobs",
+                ],
+                text=True,
+                stderr=subprocess.DEVNULL,
+            )
+        )
+        if (
+            str(metadata.get("databaseId")) != run_id
+            or metadata.get("headBranch") != branch
+            or metadata.get("event") != "workflow_dispatch"
+            or metadata.get("workflowName") != "release"
+        ):
+            raise RuntimeError("producer run/ref mismatch")
+        job = next((item for item in metadata.get("jobs", []) if item.get("name") == job_names[platform]), None)
+        if not job or job.get("conclusion") != "success":
+            raise RuntimeError("platform producer did not succeed")
+        source_commit = metadata.get("headSha", "")
+        if not re.fullmatch(r"[0-9a-f]{40}", source_commit):
+            raise RuntimeError("producer source commit is invalid")
+        shutil.rmtree(temporary, ignore_errors=True)
+        temporary.mkdir(parents=True)
+        artifact_name = f"GenoTV-native-{platform}-{label}"
+        subprocess.run(
+            ["gh", "run", "download", run_id, "--repo", repository, "--name", artifact_name, "--dir", str(temporary)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        archive = temporary / f"GenoTV-native-{platform}.tar.gz"
+        verify_native(archive, platform, label, source_commit)
+        shutil.copy2(archive, pathlib.Path.cwd() / archive.name)
+        shutil.copy2(pathlib.Path(str(archive) + ".sha256"), pathlib.Path.cwd() / f"{archive.name}.sha256")
+        print(f"Reused {platform} native artifact from run {run_id} on branch {branch}.")
+        write_hit(True)
+    except Exception as error:
+        shutil.rmtree(temporary, ignore_errors=True)
+        print(f"Native reuse unavailable ({type(error).__name__}); {platform} will build from source.")
+        write_hit(False)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--platform",
-        choices=(*APP_IDS, "windows", "android-phone", "android-tv-64", "android-tv-32"),
+        choices=(*APP_IDS, "windows", "android-phone", "android-tv-64", "android-tv-32", "macos-dmg", "windows-installer"),
         required=True,
     )
     parser.add_argument("--verify-native", action="store_true")
+    parser.add_argument("--reuse-native", action="store_true")
     parser.add_argument("--label", default="")
     parser.add_argument("--source-commit", default="")
-    parser.add_argument("artifact", type=pathlib.Path)
+    parser.add_argument("--source-directory", type=pathlib.Path)
+    parser.add_argument("--native-run-id", default="")
+    parser.add_argument("artifact", type=pathlib.Path, nargs="?")
     args = parser.parse_args()
+    if args.reuse_native:
+        try:
+            reuse_native(
+                args.native_run_id,
+                args.platform,
+                args.label,
+                os.environ.get("GITHUB_REF_NAME", ""),
+                os.environ.get("GITHUB_REPOSITORY", ""),
+            )
+            return 0
+        except KeyError as error:
+            print(f"Native artifact reuse failed: unknown platform", file=sys.stderr)
+            return 1
+    if not args.artifact:
+        parser.error("artifact path is required")
     if not args.artifact.is_file():
         parser.error("artifact path does not exist")
     try:
@@ -140,6 +341,21 @@ def main() -> int:
         if args.verify_native:
             verify_native(args.artifact, args.platform, args.label, args.source_commit)
             print(f"Native artifact restore passed: platform={args.platform}, provenance=matched")
+            return 0
+        if args.platform == "macos-dmg":
+            entries, plists, findings = audit_dmg(args.artifact)
+            if not entries or findings:
+                raise RuntimeError(f"DMG audit failed for {findings} entries")
+            check_apple("macos", plists)
+            print(f"Package audit passed: platform=macos-dmg, entries={entries}, personal_path_findings=0")
+            print("Apple package status: unsigned; owner signing is required for installation/distribution")
+            return 0
+        if args.platform == "windows-installer":
+            if not args.source_directory or not args.source_directory.is_dir():
+                parser.error("--source-directory is required for windows-installer audits")
+            entries = audit_installer(args.artifact, args.source_directory)
+            print(f"Package audit passed: platform=windows-installer, installed_entries={entries}, personal_path_findings=0")
+            print("Windows installer status: unsigned; no publisher certificate is attached")
             return 0
         with zipfile.ZipFile(args.artifact) as archive:
             apple_plists = []
@@ -174,7 +390,7 @@ def main() -> int:
             check_apple(app_platform, apple_plists)
             if has_profile:
                 raise RuntimeError("Unsigned Apple test package unexpectedly contains a provisioning profile")
-    except (OSError, zipfile.BadZipFile, RuntimeError, subprocess.CalledProcessError) as error:
+    except (OSError, zipfile.BadZipFile, RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         print(f"Package audit failed: {error}", file=sys.stderr)
         return 1
     print(f"Package audit passed: platform={app_platform}, entries={entries}, personal_path_findings=0")

@@ -8,6 +8,10 @@ on:
         required: true
         default: v0.4-alpha
         type: string
+      native-run-id:
+        description: Reuse successful same-ref native artifacts from this workflow run when recipes match; failed or missing platforms rebuild
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -23,20 +27,32 @@ jobs:
     timeout-minutes: 330
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Reuse matching native artifact
+        id: native_reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NATIVE_RUN_ID: ${{ inputs['native-run-id'] }}
+          NATIVE_PLATFORM: macos
+          NATIVE_LABEL: ${{ inputs.version }}
+        run: python3 tool/audit_release_artifact.py --reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --native-run-id "$NATIVE_RUN_ID"
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        if: steps.native_reuse.outputs.hit != 'true'
         with:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
       - name: Build tools
+        if: steps.native_reuse.outputs.hit != 'true'
         run: brew install cmake ninja meson autoconf automake libtool pkg-config nasm gettext coreutils
       - name: Build pinned native libraries
+        if: steps.native_reuse.outputs.hit != 'true'
         run: |
           bash packages/playback/tool/build_libmpv_macos_ci.sh
           bash packages/transport/tool/build_libaria2_macos.sh
           bash packages/transport/tool/build_libtorrent_macos.sh
           CAST_FFMPEG_CACHE="$RUNNER_TEMP/cast-ffmpeg" bash packages/cast/tool/build_remux.sh
       - name: Audit and package native outputs
+        if: steps.native_reuse.outputs.hit != 'true'
         env:
           ARTIFACT_LABEL: ${{ inputs.version }}
           NATIVE_PLATFORM: macos
@@ -85,24 +101,36 @@ jobs:
       CAST_REMUX_PLATFORM: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Reuse matching native artifact
+        id: native_reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NATIVE_RUN_ID: ${{ inputs['native-run-id'] }}
+          NATIVE_PLATFORM: ${{ matrix.platform }}
+          NATIVE_LABEL: ${{ inputs.version }}
+        run: python3 tool/audit_release_artifact.py --reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --native-run-id "$NATIVE_RUN_ID"
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        if: steps.native_reuse.outputs.hit != 'true'
         with:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
       - name: Build tools
+        if: steps.native_reuse.outputs.hit != 'true'
         run: |
           brew install cmake ninja meson nasm pkg-config coreutils autoconf automake libtool gettext
           mkdir -p "$RUNNER_TEMP/bin"
           ln -sf "$(brew --prefix coreutils)/bin/gtimeout" "$RUNNER_TEMP/bin/timeout"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Fetch pinned aria2 source
+        if: steps.native_reuse.outputs.hit != 'true'
         run: |
           git init "$RUNNER_TEMP/aria2"
           git -C "$RUNNER_TEMP/aria2" remote add origin https://github.com/aria2/aria2.git
           git -C "$RUNNER_TEMP/aria2" fetch --depth 1 origin 9e7273583f83
           git -C "$RUNNER_TEMP/aria2" checkout --detach FETCH_HEAD
       - name: Build pinned native libraries
+        if: steps.native_reuse.outputs.hit != 'true'
         env:
           ARIA2_SOURCE: ${{ runner.temp }}/aria2
         run: |
@@ -114,6 +142,7 @@ jobs:
           bash packages/transport/tool/build_libaria2_ios.sh
           bash packages/transport/tool/build_libtorrent_ios.sh
       - name: Audit and package native outputs
+        if: steps.native_reuse.outputs.hit != 'true'
         env:
           ARTIFACT_LABEL: ${{ inputs.version }}
           NATIVE_PLATFORM: ${{ matrix.platform }}
@@ -147,13 +176,24 @@ jobs:
     timeout-minutes: 330
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Reuse matching native artifact
+        id: native_reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NATIVE_RUN_ID: ${{ inputs['native-run-id'] }}
+          NATIVE_PLATFORM: android
+          NATIVE_LABEL: ${{ inputs.version }}
+        run: python3 tool/audit_release_artifact.py --reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --native-run-id "$NATIVE_RUN_ID"
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        if: steps.native_reuse.outputs.hit != 'true'
         with:
           distribution: temurin
           java-version: '17'
       - name: Build tools
+        if: steps.native_reuse.outputs.hit != 'true'
         run: sudo apt-get update && sudo apt-get install -y autoconf automake build-essential cmake libtool libtool-bin meson nasm ninja-build pkg-config yasm
       - name: Build pinned native libraries
+        if: steps.native_reuse.outputs.hit != 'true'
         run: |
           yes | sdkmanager --licenses >/dev/null || true
           sdkmanager "ndk;25.2.9519653" "ndk;28.2.13676358"
@@ -166,6 +206,7 @@ jobs:
             bash packages/cast/tool/build_remux_android.sh
           done
       - name: Audit and package native outputs
+        if: steps.native_reuse.outputs.hit != 'true'
         env:
           ARTIFACT_LABEL: ${{ inputs.version }}
           NATIVE_PLATFORM: android
@@ -198,19 +239,30 @@ jobs:
     timeout-minutes: 330
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Reuse matching native artifact
+        id: native_reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NATIVE_RUN_ID: ${{ inputs['native-run-id'] }}
+          NATIVE_PLATFORM: windows
+          NATIVE_LABEL: ${{ inputs.version }}
+        run: python tool/audit_release_artifact.py --reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --native-run-id "$NATIVE_RUN_ID"
       - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
+        if: steps.native_reuse.outputs.hit != 'true'
         with:
           msystem: MINGW64
           release: false
           update: false
           install: make patch diffutils tar xz curl perl autoconf automake libtool pkgconf gettext-devel git python nasm yasm mingw-w64-x86_64-cmake mingw-w64-x86_64-meson mingw-w64-x86_64-ninja mingw-w64-x86_64-gcc mingw-w64-x86_64-pkgconf
       - name: Build pinned native libraries
+        if: steps.native_reuse.outputs.hit != 'true'
         shell: pwsh
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
           packages/transport/tool/build_libtorrent_windows.ps1 -VisualStudio $vs -CMake (Get-Command cmake).Source
           packages/cast/tool/build_remux_windows.ps1 -VisualStudio $vs
       - name: Build libmpv and aria2
+        if: steps.native_reuse.outputs.hit != 'true'
         shell: msys2 {0}
         run: |
           export PATH="$(cygpath -u "$USERPROFILE")/.cargo/bin:$PATH"
@@ -218,6 +270,7 @@ jobs:
           bash packages/playback/tool/build_libmpv_windows.sh
           bash packages/transport/tool/build_libaria2_windows.sh
       - name: Audit and package native outputs
+        if: steps.native_reuse.outputs.hit != 'true'
         shell: msys2 {0}
         env:
           ARTIFACT_LABEL: ${{ inputs.version }}
@@ -282,8 +335,7 @@ jobs:
         run: |
           archive="native-artifact/GenoTV-native-${{ matrix.native }}.tar.gz"
           python3 tool/audit_release_artifact.py --verify-native \
-            --platform "${{ matrix.native }}" --label "$ARTIFACT_LABEL" \
-            --source-commit "${GITHUB_SHA}" "$archive"
+            --platform "${{ matrix.native }}" --label "$ARTIFACT_LABEL" "$archive"
           tar -xzf "$archive" -C "$GITHUB_WORKSPACE"
       - name: Install Android build tools
         if: startsWith(matrix.target, 'android-')
@@ -324,8 +376,11 @@ jobs:
             macos)
               flutter config --enable-macos-desktop
               (cd app && flutter pub get && flutter build macos --release --build-name=0.4.0 --build-number="$BUILD_NUMBER")
-              ditto -c -k --sequesterRsrc --keepParent app/build/macos/Build/Products/Release/*.app GenoTV-v0.4-alpha-macos.zip
-              PACKAGE=GenoTV-v0.4-alpha-macos.zip ;;
+              mkdir dmg-root
+              cp -R app/build/macos/Build/Products/Release/Runner.app dmg-root/
+              ln -s /Applications dmg-root/Applications
+              hdiutil create -quiet -ov -fs HFS+ -format UDZO -volname GenoTV -srcfolder dmg-root GenoTV-v0.4-alpha-macos.dmg
+              PACKAGE=GenoTV-v0.4-alpha-macos.dmg ;;
             ios)
               (cd app && flutter pub get && flutter build ios --release --no-codesign --build-name=0.4.0 --build-number="$BUILD_NUMBER")
               mkdir Payload
@@ -340,8 +395,7 @@ jobs:
               PACKAGE=GenoTV-v0.4-alpha-tvos-unsigned.ipa ;;
             windows)
               (cd app && flutter pub get && flutter build windows --release --build-name=0.4.0 --build-number="$BUILD_NUMBER")
-              powershell.exe -NoProfile -Command "Compress-Archive -Path app/build/windows/x64/runner/Release/* -DestinationPath GenoTV-v0.4-alpha-windows.zip -Force"
-              PACKAGE=GenoTV-v0.4-alpha-windows.zip ;;
+              PACKAGE=GenoTV-v0.4-alpha-windows-setup.exe ;;
             android-phone)
               (cd app && flutter pub get && flutter build apk --release --target-platform android-arm,android-arm64,android-x64 --build-name=0.4.0-alpha --build-number="$BUILD_NUMBER")
               cp app/build/app/outputs/flutter-apk/app-release.apk GenoTV-v0.4-alpha-android-phone.apk
@@ -356,9 +410,62 @@ jobs:
               PACKAGE=GenoTV-v0.4-alpha-android-tv-32.apk ;;
           esac
           echo "PACKAGE=$PACKAGE" >> "$GITHUB_ENV"
+      - name: Build Windows installer
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          $source = (Resolve-Path "app/build/windows/x64/runner/Release").Path
+          $scriptPath = Join-Path $env:RUNNER_TEMP "GenoTV.iss"
+          $iss = @"
+          [Setup]
+          AppId={{A3CBCA04-3B83-4B79-9B0A-1D4E8FBE3118}
+          AppName=GenoTV
+          AppVersion=0.4.0
+          AppPublisher=GenoTV
+          DefaultDirName={localappdata}\Programs\GenoTV
+          DefaultGroupName=GenoTV
+          DisableProgramGroupPage=yes
+          PrivilegesRequired=lowest
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64
+          OutputDir=$env:GITHUB_WORKSPACE
+          OutputBaseFilename=GenoTV-v0.4-alpha-windows-setup
+          Compression=lzma2/ultra64
+          SolidCompression=yes
+          WizardStyle=modern
+
+          [Tasks]
+          Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+
+          [Files]
+          Source: "$source\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+
+          [Icons]
+          Name: "{autoprograms}\GenoTV"; Filename: "{app}\video_player.exe"
+          Name: "{autodesktop}\GenoTV"; Filename: "{app}\video_player.exe"; Tasks: desktopicon
+
+          [Run]
+          Filename: "{app}\video_player.exe"; Description: "Launch GenoTV"; Flags: postinstall nowait skipifsilent
+          "@
+          Set-Content -Path $scriptPath -Value $iss -Encoding UTF8
+          $compiler = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $compiler) { $compiler = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $compiler)) { throw "Inno Setup compiler is not available on this runner" }
+          & $compiler "/Qp" $scriptPath
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
       - name: Audit final package before upload
+        if: matrix.target != 'windows'
         shell: bash
-        run: python3 tool/audit_release_artifact.py --platform "${{ matrix.target }}" "$PACKAGE"
+        run: |
+          if [[ "${{ matrix.target }}" == macos ]]; then
+            python3 tool/audit_release_artifact.py --platform macos-dmg "$PACKAGE"
+          else
+            python3 tool/audit_release_artifact.py --platform "${{ matrix.target }}" "$PACKAGE"
+          fi
+      - name: Audit installed Windows installer
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: python tool/audit_release_artifact.py --platform windows-installer --source-directory app/build/windows/x64/runner/Release $env:PACKAGE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: GenoTV-${{ inputs.version }}-${{ matrix.target }}
@@ -391,8 +498,7 @@ jobs:
         run: |
           archive=native-artifact/GenoTV-native-android.tar.gz
           python3 tool/audit_release_artifact.py --verify-native \
-            --platform android --label "$ARTIFACT_LABEL" \
-            --source-commit "${GITHUB_SHA}" "$archive"
+            --platform android --label "$ARTIFACT_LABEL" "$archive"
           tar -xzf "$archive" -C "$GITHUB_WORKSPACE"
       - name: Install Android build tools and create temporary signing key
         shell: bash
