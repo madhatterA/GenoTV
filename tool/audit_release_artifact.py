@@ -33,6 +33,16 @@ APP_IDS = {
     "macos": "com.genotv.videoplayer",
     "tvos": "com.genotv.videoplayer",
 }
+RECIPE_PATHS = (
+    "packages/playback/tool",
+    "packages/transport/tool",
+    "packages/cast/tool",
+    "packages/playback/native",
+    "packages/transport/src",
+    "packages/cast/native",
+)
+ANDROID_ONLY_RECIPE_CHANGES = frozenset({"packages/transport/tool/build_libtorrent_android.sh"})
+ANDROID_DELTA_REUSABLE_PLATFORMS = frozenset({"macos", "ios", "tvos", "windows"})
 
 
 def members(archive: zipfile.ZipFile, prefix: str = "", depth: int = 0) -> Iterator[tuple[str, bytes]]:
@@ -204,7 +214,72 @@ def audit_installer(installer: pathlib.Path, source: pathlib.Path) -> int:
     return count
 
 
-def verify_native(path: pathlib.Path, platform: str, label: str, source_commit: str) -> None:
+def recipe_tree_sha256(revision: str | None = None, excluded: frozenset[str] = frozenset()) -> str:
+    if revision:
+        names = subprocess.check_output(
+            ["git", "ls-tree", "-r", "--name-only", revision, "--", *RECIPE_PATHS],
+            text=True,
+        ).splitlines()
+    else:
+        names = subprocess.check_output(["git", "ls-files", *RECIPE_PATHS], text=True).splitlines()
+    records = []
+    for name in names:
+        if name in excluded:
+            continue
+        if revision:
+            data = subprocess.check_output(["git", "show", f"{revision}:{name}"])
+        else:
+            file = pathlib.Path(name)
+            if not file.is_file():
+                continue
+            data = file.read_bytes()
+        records.append(f"{name}:{hashlib.sha256(data).hexdigest()}\n")
+    return hashlib.sha256("".join(records).encode()).hexdigest()
+
+
+def ensure_git_commit(revision: str) -> None:
+    try:
+        subprocess.run(
+            ["git", "cat-file", "-e", f"{revision}^{{commit}}"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except subprocess.CalledProcessError:
+        subprocess.run(
+            ["git", "fetch", "--no-tags", "origin", revision],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+
+def verify_android_recipe_delta(platform: str, source_commit: str, producer_tree: str) -> None:
+    if platform not in ANDROID_DELTA_REUSABLE_PLATFORMS:
+        raise RuntimeError("platform is not eligible for Android-only recipe compatibility")
+    ensure_git_commit(source_commit)
+    if recipe_tree_sha256(source_commit) != producer_tree:
+        raise RuntimeError("producer recipe tree does not match its source commit")
+    current_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    changed = subprocess.check_output(
+        ["git", "diff", "--name-only", "--no-renames", source_commit, current_commit, "--", *RECIPE_PATHS],
+        text=True,
+    ).splitlines()
+    if not changed or not set(changed).issubset(ANDROID_ONLY_RECIPE_CHANGES):
+        raise RuntimeError("recipe changes exceed the verified Android-only allowlist")
+    if recipe_tree_sha256(source_commit, ANDROID_ONLY_RECIPE_CHANGES) != recipe_tree_sha256(
+        excluded=ANDROID_ONLY_RECIPE_CHANGES
+    ):
+        raise RuntimeError("target platform recipe inputs changed since the producer run")
+
+
+def verify_native(
+    path: pathlib.Path,
+    platform: str,
+    label: str,
+    source_commit: str,
+    allow_android_recipe_delta: bool = False,
+) -> None:
     checksum = pathlib.Path(str(path) + ".sha256")
     expected_archive_hash = checksum.read_text().split()[0]
     if hashlib.sha256(path.read_bytes()).hexdigest() != expected_archive_hash:
@@ -218,19 +293,11 @@ def verify_native(path: pathlib.Path, platform: str, label: str, source_commit: 
             raise RuntimeError("native artifact provenance does not match this workflow run")
         if source_commit and manifest.get("source_commit") != source_commit:
             raise RuntimeError("native artifact source commit does not match its producer run")
-        recipes = subprocess.check_output(
-            ["git", "ls-files", "packages/playback/tool", "packages/transport/tool", "packages/cast/tool", "packages/playback/native", "packages/transport/src", "packages/cast/native"],
-            text=True,
-        ).splitlines()
-        recipe_tree = hashlib.sha256(
-            "".join(
-                f"{name}:{hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()}\n"
-                for name in recipes
-                if pathlib.Path(name).is_file()
-            ).encode()
-        ).hexdigest()
-        if manifest.get("recipe_tree_sha256") != recipe_tree:
-            raise RuntimeError("native artifact recipe tree does not match this checkout")
+        producer_tree = manifest.get("recipe_tree_sha256")
+        if producer_tree != recipe_tree_sha256():
+            if not allow_android_recipe_delta or not source_commit:
+                raise RuntimeError("native artifact recipe tree does not match this checkout")
+            verify_android_recipe_delta(platform, source_commit, producer_tree)
         files = manifest.get("files")
         if not isinstance(files, dict) or not files:
             raise RuntimeError("native artifact file manifest is empty")
@@ -293,7 +360,13 @@ def reuse_native(run_id: str, platform: str, label: str, branch: str, repository
             stderr=subprocess.DEVNULL,
         )
         archive = temporary / f"GenoTV-native-{platform}.tar.gz"
-        verify_native(archive, platform, label, source_commit)
+        verify_native(
+            archive,
+            platform,
+            label,
+            source_commit,
+            allow_android_recipe_delta=True,
+        )
         shutil.copy2(archive, pathlib.Path.cwd() / archive.name)
         shutil.copy2(pathlib.Path(str(archive) + ".sha256"), pathlib.Path.cwd() / f"{archive.name}.sha256")
         print(f"Reused {platform} native artifact from run {run_id} on branch {branch}.")
