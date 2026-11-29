@@ -44,6 +44,13 @@ jobs:
       - name: Build tools
         if: steps.native_reuse.outputs.hit != 'true'
         run: brew install cmake ninja meson autoconf automake libtool pkg-config nasm gettext coreutils
+      - name: Install pinned cargo-c
+        if: steps.native_reuse.outputs.hit != 'true'
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          cargo install cargo-c --version 0.10.24 --locked
+          cargo cinstall --version
       - name: Build pinned native libraries
         if: steps.native_reuse.outputs.hit != 'true'
         run: |
@@ -122,6 +129,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           ln -sf "$(brew --prefix coreutils)/bin/gtimeout" "$RUNNER_TEMP/bin/timeout"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Install pinned cargo-c
+        if: steps.native_reuse.outputs.hit != 'true'
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          cargo install cargo-c --version 0.10.24 --locked
+          cargo cinstall --version
       - name: Fetch pinned aria2 source
         if: steps.native_reuse.outputs.hit != 'true'
         run: |
