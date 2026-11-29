@@ -214,14 +214,16 @@ for name in sys.argv[4:]:
             replacement = filename.ljust(len(hit[0]) - len(filename), b"\0") + filename
             strings = strings[:hit.start()-start] + replacement + strings[hit.end()-start:]
 
-    for prefix in prefixes:
-        replacement = b"build".ljust(len(prefix) - 1, b"_") + b"/"
-        metadata = rb"(?<![^\0])(?:--target-os=android |(?:Configuration: )?-Dprefix=)[^\0]+"
-        strings = re.sub(metadata, lambda match: match[0].replace(prefix, replacement), strings)
-        if prefix in data[:start] or prefix in strings or prefix in data[end:]:
-            raise SystemExit(f"Unrecognized build path in {path.name}")
     assert len(strings) == end - start
-    updates.append((path, data[:start] + strings + data[end:]))
+    data = data[:start] + strings + data[end:]
+    for prefix in prefixes:
+        # Strip survivors outside the known metadata strings too. The exact,
+        # fixed-width substitution cannot move ELF offsets or alter other bytes.
+        replacement = b"build".ljust(len(prefix) - 1, b"_") + b"/"
+        data = data.replace(prefix, replacement)
+        if prefix in data:
+            raise SystemExit(f"Unrecognized build path in {path.name}")
+    updates.append((path, data))
 for path, data in updates:
     path.write_bytes(data)
 PY
