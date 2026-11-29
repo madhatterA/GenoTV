@@ -136,6 +136,20 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           cargo install cargo-c --version 0.10.24 --locked
           cargo cinstall --version
+      - name: Install iOS Rust targets
+        if: matrix.platform == 'ios' && steps.native_reuse.outputs.hit != 'true'
+        run: |
+          rustup target add --toolchain stable aarch64-apple-ios aarch64-apple-ios-sim
+          installed_targets="$(rustup target list --toolchain stable --installed)"
+          for target in aarch64-apple-ios aarch64-apple-ios-sim; do
+            grep -Fqx "$target" <<< "$installed_targets"
+          done
+      - name: Prepare tvOS Rust build-std
+        if: matrix.platform == 'tvos' && steps.native_reuse.outputs.hit != 'true'
+        run: |
+          rustup toolchain install nightly --profile minimal --component rust-src
+          rustup component list --toolchain nightly --installed | grep -q '^rust-src'
+          cargo +nightly cinstall --version
       - name: Fetch pinned aria2 source
         if: steps.native_reuse.outputs.hit != 'true'
         run: |
