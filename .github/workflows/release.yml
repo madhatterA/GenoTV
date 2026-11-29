@@ -51,6 +51,14 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           cargo install cargo-c --version 0.10.24 --locked
           cargo cinstall --version
+      - name: Install macOS Rust target
+        if: steps.native_reuse.outputs.hit != 'true'
+        run: |
+          rustup target add --toolchain stable x86_64-apple-darwin
+          installed_targets="$(rustup target list --toolchain stable --installed)"
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            grep -Fqx "$target" <<< "$installed_targets"
+          done
       - name: Build pinned native libraries
         if: steps.native_reuse.outputs.hit != 'true'
         run: |
