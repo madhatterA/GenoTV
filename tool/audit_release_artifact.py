@@ -215,26 +215,49 @@ def audit_installer(installer: pathlib.Path, source: pathlib.Path) -> int:
 
 
 def recipe_tree_sha256(revision: str | None = None, excluded: frozenset[str] = frozenset()) -> str:
-    if revision:
-        names = subprocess.check_output(
-            ["git", "ls-tree", "-r", "--name-only", revision, "--", *RECIPE_PATHS],
-            text=True,
-        ).splitlines()
-    else:
-        names = subprocess.check_output(["git", "ls-files", *RECIPE_PATHS], text=True).splitlines()
+    revision = revision or "HEAD"
+    names = subprocess.check_output(
+        ["git", "ls-tree", "-r", "--name-only", revision, "--", *RECIPE_PATHS],
+        text=True,
+    ).splitlines()
     records = []
     for name in names:
         if name in excluded:
             continue
-        if revision:
-            data = subprocess.check_output(["git", "show", f"{revision}:{name}"])
-        else:
-            file = pathlib.Path(name)
-            if not file.is_file():
-                continue
-            data = file.read_bytes()
+        data = subprocess.check_output(["git", "show", f"{revision}:{name}"])
         records.append(f"{name}:{hashlib.sha256(data).hexdigest()}\n")
     return hashlib.sha256("".join(records).encode()).hexdigest()
+
+
+def legacy_windows_recipe_tree_sha256(revision: str) -> str:
+    with tempfile.TemporaryDirectory(prefix="genotv-windows-recipe-") as temporary:
+        checkout = pathlib.Path(temporary) / "checkout"
+        subprocess.run(
+            ["git", "clone", "--quiet", "--shared", "--no-checkout", str(pathlib.Path.cwd()), str(checkout)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        subprocess.run(
+            ["git", "-C", str(checkout), "config", "core.autocrlf", "true"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        subprocess.run(
+            ["git", "-C", str(checkout), "checkout", "--quiet", "--detach", revision],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        names = subprocess.check_output(
+            ["git", "-C", str(checkout), "ls-files", *RECIPE_PATHS], text=True
+        ).splitlines()
+        records = []
+        for name in names:
+            data = (checkout / name).read_bytes()
+            records.append(f"{name}:{hashlib.sha256(data).hexdigest()}\n")
+        return hashlib.sha256("".join(records).encode()).hexdigest()
 
 
 def ensure_git_commit(revision: str) -> None:
@@ -258,9 +281,14 @@ def verify_android_recipe_delta(platform: str, source_commit: str, producer_tree
     if platform not in ANDROID_DELTA_REUSABLE_PLATFORMS:
         raise RuntimeError("platform is not eligible for Android-only recipe compatibility")
     ensure_git_commit(source_commit)
-    if recipe_tree_sha256(source_commit) != producer_tree:
+    source_tree = recipe_tree_sha256(source_commit)
+    if producer_tree != source_tree and not (
+        platform == "windows" and legacy_windows_recipe_tree_sha256(source_commit) == producer_tree
+    ):
         raise RuntimeError("producer recipe tree does not match its source commit")
     current_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    if source_tree == recipe_tree_sha256(current_commit):
+        return
     changed = subprocess.check_output(
         ["git", "diff", "--name-only", "--no-renames", source_commit, current_commit, "--", *RECIPE_PATHS],
         text=True,
@@ -291,13 +319,28 @@ def verify_native(
         manifest = json.load(manifest_member)
         if manifest.get("platform") != platform or manifest.get("label") != label:
             raise RuntimeError("native artifact provenance does not match this workflow run")
-        if source_commit and manifest.get("source_commit") != source_commit:
+        manifest_commit = manifest.get("source_commit", "")
+        if source_commit and manifest_commit != source_commit:
             raise RuntimeError("native artifact source commit does not match its producer run")
+        if not source_commit and platform == "windows" and re.fullmatch(r"[0-9a-f]{40}", manifest_commit):
+            source_commit = manifest_commit
         producer_tree = manifest.get("recipe_tree_sha256")
         if producer_tree != recipe_tree_sha256():
-            if not allow_android_recipe_delta or not source_commit:
+            if not source_commit:
                 raise RuntimeError("native artifact recipe tree does not match this checkout")
-            verify_android_recipe_delta(platform, source_commit, producer_tree)
+            if not allow_android_recipe_delta:
+                ensure_git_commit(source_commit)
+                if not (
+                    platform == "windows"
+                    and producer_tree == legacy_windows_recipe_tree_sha256(source_commit)
+                    and recipe_tree_sha256(source_commit) == recipe_tree_sha256()
+                ):
+                    raise RuntimeError("native artifact recipe tree does not match this checkout")
+                verify_android_recipe_delta(platform, source_commit, producer_tree)
+                if source_commit != subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip():
+                    raise RuntimeError("native artifact recipe tree does not match this checkout")
+            else:
+                verify_android_recipe_delta(platform, source_commit, producer_tree)
         files = manifest.get("files")
         if not isinstance(files, dict) or not files:
             raise RuntimeError("native artifact file manifest is empty")
