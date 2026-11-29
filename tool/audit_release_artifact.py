@@ -41,7 +41,12 @@ RECIPE_PATHS = (
     "packages/transport/src",
     "packages/cast/native",
 )
-ANDROID_ONLY_RECIPE_CHANGES = frozenset({"packages/transport/tool/build_libtorrent_android.sh"})
+ANDROID_ONLY_RECIPE_CHANGES = frozenset(
+    {
+        "packages/playback/tool/build_libmpv_android.sh",
+        "packages/transport/tool/build_libtorrent_android.sh",
+    }
+)
 ANDROID_DELTA_REUSABLE_PLATFORMS = frozenset({"macos", "ios", "tvos", "windows"})
 
 

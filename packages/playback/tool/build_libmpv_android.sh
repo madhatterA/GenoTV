@@ -179,18 +179,33 @@ for name in sys.argv[3:]:
     start, end = int(offset, 16), int(offset, 16) + int(size, 16)
     if (data[:6] != b"\x7fELF\x01\x01" or data[18:20] != b"\x28\x00"
         or kind != "PROGBITS" or "W" in flags or "X" in flags):
-        raise SystemExit(f"Unexpected ARMv7 ELF layout in {path.name}")
+        raise SystemExit(
+            f"Unexpected ARMv7 ELF layout in {path.name}: "
+            f"class={data[4] if len(data) > 4 else 'missing'} "
+            f"data={data[5] if len(data) > 5 else 'missing'} "
+            f"machine={int.from_bytes(data[18:20], 'little') if len(data) >= 20 else 'missing'} "
+            f"rodata_type={kind} rodata_flags={flags} rodata_range={start}:{end} file_size={len(data)}"
+        )
 
     strings = data[start:end]
     hits = list(re.finditer(rb"(?<=\0)/[^\0]{1,300}/abort_message\.cpp(?=\0)", data))
     if hits:
-        hit = hits[0]
-        if (len(hits) != 1 or hashlib.sha256(hit[0]).hexdigest() != expected
-            or not start <= hit.start() < hit.end() < end):
-            raise SystemExit(f"Unexpected NDK diagnostic string in {path.name}")
-        # Preserve the original basename address in case a suffix was merged.
-        replacement = filename.ljust(len(hit[0]) - len(filename), b"\0") + filename
-        strings = strings[:hit.start()-start] + replacement + strings[hit.end()-start:]
+        for hit in hits:
+            actual = hashlib.sha256(hit[0]).hexdigest()
+            if actual != expected:
+                raise SystemExit(
+                    f"Unexpected NDK diagnostic string hash in {path.name}: "
+                    f"count={len(hits)} bytes={len(hit[0])} sha256={actual} expected_sha256={expected}"
+                )
+            if not start <= hit.start() < hit.end() < end:
+                raise SystemExit(
+                    f"NDK diagnostic string is outside read-only data in {path.name}: "
+                    f"count={len(hits)} start={hit.start()} end={hit.end()} rodata_range={start}:{end}"
+                )
+        # NDK libc++abi contains duplicate copies; rewrite each pinned copy without moving offsets.
+        for hit in reversed(hits):
+            replacement = filename.ljust(len(hit[0]) - len(filename), b"\0") + filename
+            strings = strings[:hit.start()-start] + replacement + strings[hit.end()-start:]
 
     for prefix in prefixes:
         replacement = b"build".ljust(len(prefix) - 1, b"_") + b"/"
