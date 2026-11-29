@@ -192,7 +192,7 @@ jobs:
           java-version: '17'
       - name: Build tools
         if: steps.native_reuse.outputs.hit != 'true'
-        run: sudo apt-get update && sudo apt-get install -y autoconf automake build-essential cmake libtool libtool-bin meson nasm ninja-build pkg-config yasm
+        run: sudo apt-get update && sudo apt-get install -y autoconf automake autopoint build-essential cmake libtool libtool-bin meson nasm ninja-build pkg-config yasm
       - name: Build pinned native libraries
         if: steps.native_reuse.outputs.hit != 'true'
         run: |
