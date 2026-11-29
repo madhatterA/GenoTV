@@ -9,7 +9,7 @@ on:
         default: v0.4-alpha
         type: string
       native-run-id:
-        description: Reuse successful same-ref native artifacts from this workflow run when recipes match; failed or missing platforms rebuild
+        description: Reuse successful same-ref native artifacts from this workflow run (or comma-separated run IDs) when recipes match; failed or missing platforms rebuild
         required: false
         type: string
       require-windows-native-reuse:
@@ -413,7 +413,9 @@ jobs:
           ARTIFACT_LABEL: ${{ inputs.version }}
         run: |
           archive="native-artifact/GenoTV-native-${{ matrix.native }}.tar.gz"
-          python3 tool/audit_release_artifact.py --verify-native \
+          py=python3
+          if [[ "${{ runner.os }}" == Windows ]]; then py=python; fi
+          "$py" tool/audit_release_artifact.py --verify-native --allow-android-recipe-delta \
             --platform "${{ matrix.native }}" --label "$ARTIFACT_LABEL" "$archive"
           tar -xzf "$archive" -C "$GITHUB_WORKSPACE"
       - name: Install Android build tools

@@ -227,67 +227,114 @@ def audit_installer(installer: pathlib.Path, source: pathlib.Path) -> int:
     return count
 
 
+def _redact_git_text(text: str) -> str:
+    redacted = re.sub(r"(https?://)[^/\s:@]+:[^/\s@]+@", r"\1***@", text)
+    redacted = re.sub(r"(?i)(authorization:\s*(?:basic|bearer)\s+)\S+", r"\1***", redacted)
+    raw = redacted.encode("utf-8", errors="replace")
+    for pattern in SECRET_MARKERS:
+        raw = pattern.sub(b"***", raw)
+    redacted = raw.decode("utf-8", errors="replace")
+    env_paths = sorted(
+        {
+            (value, f"<{key}>")
+            for key in ("GITHUB_WORKSPACE", "RUNNER_TEMP", "USERPROFILE", "HOME")
+            if (value := os.environ.get(key))
+        },
+        key=lambda item: len(item[0]),
+        reverse=True,
+    )
+    for value, label in env_paths:
+        redacted = redacted.replace(value, label)
+    redacted = re.sub(r"/Users/[^/\s'\"]+", "<home>", redacted)
+    redacted = re.sub(r"[A-Za-z]:[/\\]Users[/\\][^/\s\\'\"`]+", "<home>", redacted)
+    return redacted
+
+
+def _format_git_error(error: subprocess.CalledProcessError) -> str:
+    cmd = error.cmd
+    cmd_text = _redact_git_text(" ".join(str(part) for part in cmd) if isinstance(cmd, (list, tuple)) else str(cmd))
+    stderr = error.stderr
+    stderr_text = stderr.decode("utf-8", errors="replace") if isinstance(stderr, bytes) else (stderr or "")
+    stderr_line = " | ".join(line.strip() for line in stderr_text.splitlines() if line.strip())
+    stderr_line = _redact_git_text(stderr_line)
+    if len(stderr_line) > 400:
+        stderr_line = stderr_line[:397] + "..."
+    message = f"Command `{cmd_text}` failed with exit {error.returncode}"
+    return f"{message}: {stderr_line}" if stderr_line else message
+
+
+def _run_git(
+    args: list[str],
+    *,
+    env: dict[str, str] | None = None,
+    input_data: bytes | None = None,
+) -> bytes:
+    command = ["git", *args]
+    result = subprocess.run(
+        command,
+        env=env,
+        input=input_data,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if result.returncode != 0:
+        raise subprocess.CalledProcessError(
+            result.returncode,
+            command,
+            output=result.stdout,
+            stderr=result.stderr,
+        )
+    return result.stdout
+
+
+def _git_output(args: list[str]) -> str:
+    return _run_git(args).decode("utf-8", errors="replace")
+
+
 def recipe_tree_sha256(revision: str | None = None, excluded: frozenset[str] = frozenset()) -> str:
     revision = revision or "HEAD"
-    names = subprocess.check_output(
-        ["git", "ls-tree", "-r", "--name-only", revision, "--", *RECIPE_PATHS],
-        text=True,
-    ).splitlines()
+    names = _git_output(["ls-tree", "-r", "--name-only", revision, "--", *RECIPE_PATHS]).splitlines()
     records = []
     for name in names:
         if name in excluded:
             continue
-        data = subprocess.check_output(["git", "show", f"{revision}:{name}"])
+        data = _run_git(["show", f"{revision}:{name}"])
         records.append(f"{name}:{hashlib.sha256(data).hexdigest()}\n")
     return hashlib.sha256("".join(records).encode()).hexdigest()
 
 
 def legacy_windows_recipe_tree_sha256(revision: str) -> str:
+    raw_names = _run_git(["ls-tree", "-r", "-z", "--name-only", revision, "--", *RECIPE_PATHS])
+    names = [name for name in raw_names.decode("utf-8", errors="replace").split("\0") if name]
+    if not names:
+        return hashlib.sha256(b"").hexdigest()
+    raw_attrs = _run_git(["ls-tree", "-r", "-z", "--name-only", revision, "--", ".gitattributes"])
+    attrs = [name for name in raw_attrs.decode("utf-8", errors="replace").split("\0") if name]
     with tempfile.TemporaryDirectory(prefix="genotv-windows-recipe-") as temporary:
-        checkout = pathlib.Path(temporary) / "checkout"
-        subprocess.run(
-            ["git", "clone", "--quiet", "--shared", "--no-checkout", str(pathlib.Path.cwd()), str(checkout)],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+        temp_dir = pathlib.Path(temporary)
+        worktree = temp_dir / "worktree"
+        worktree.mkdir()
+        env = os.environ.copy()
+        env["GIT_INDEX_FILE"] = str(temp_dir / "index")
+        _run_git(["read-tree", revision], env=env)
+        checkout_names = [*attrs, *names]
+        _run_git(
+            ["-c", "core.autocrlf=true", f"--work-tree={worktree}", "checkout-index", "-f", "-z", "--stdin"],
+            env=env,
+            input_data=("\0".join(checkout_names) + "\0").encode("utf-8"),
         )
-        subprocess.run(
-            ["git", "-C", str(checkout), "config", "core.autocrlf", "true"],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        subprocess.run(
-            ["git", "-C", str(checkout), "checkout", "--quiet", "--detach", revision],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        names = subprocess.check_output(
-            ["git", "-C", str(checkout), "ls-files", *RECIPE_PATHS], text=True
-        ).splitlines()
         records = []
         for name in names:
-            data = (checkout / name).read_bytes()
+            data = (worktree / name).read_bytes()
             records.append(f"{name}:{hashlib.sha256(data).hexdigest()}\n")
         return hashlib.sha256("".join(records).encode()).hexdigest()
 
 
 def ensure_git_commit(revision: str) -> None:
     try:
-        subprocess.run(
-            ["git", "cat-file", "-e", f"{revision}^{{commit}}"],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        _run_git(["cat-file", "-e", f"{revision}^{{commit}}"])
     except subprocess.CalledProcessError:
-        subprocess.run(
-            ["git", "fetch", "--no-tags", "origin", revision],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        _run_git(["fetch", "--no-tags", "--depth=1", "origin", revision])
 
 
 def verify_android_recipe_delta(platform: str, source_commit: str, producer_tree: str) -> None:
@@ -299,12 +346,11 @@ def verify_android_recipe_delta(platform: str, source_commit: str, producer_tree
         platform == "windows" and legacy_windows_recipe_tree_sha256(source_commit) == producer_tree
     ):
         raise RuntimeError("producer recipe tree does not match its source commit")
-    current_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    current_commit = _git_output(["rev-parse", "HEAD"]).strip()
     if source_tree == recipe_tree_sha256(current_commit):
         return
-    changed = subprocess.check_output(
-        ["git", "diff", "--name-only", "--no-renames", source_commit, current_commit, "--", *RECIPE_PATHS],
-        text=True,
+    changed = _git_output(
+        ["diff", "--name-only", "--no-renames", source_commit, current_commit, "--", *RECIPE_PATHS]
     ).splitlines()
     if not changed or not set(changed).issubset(ANDROID_ONLY_RECIPE_CHANGES):
         raise RuntimeError("recipe changes exceed the verified Android-only allowlist")
@@ -335,7 +381,9 @@ def verify_native(
         manifest_commit = manifest.get("source_commit", "")
         if source_commit and manifest_commit != source_commit:
             raise RuntimeError("native artifact source commit does not match its producer run")
-        if not source_commit and platform == "windows" and re.fullmatch(r"[0-9a-f]{40}", manifest_commit):
+        if not source_commit and (platform == "windows" or allow_android_recipe_delta) and re.fullmatch(
+            r"[0-9a-f]{40}", manifest_commit
+        ):
             source_commit = manifest_commit
         producer_tree = manifest.get("recipe_tree_sha256")
         if producer_tree != recipe_tree_sha256():
@@ -348,9 +396,6 @@ def verify_native(
                     and producer_tree == legacy_windows_recipe_tree_sha256(source_commit)
                     and recipe_tree_sha256(source_commit) == recipe_tree_sha256()
                 ):
-                    raise RuntimeError("native artifact recipe tree does not match this checkout")
-                verify_android_recipe_delta(platform, source_commit, producer_tree)
-                if source_commit != subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip():
                     raise RuntimeError("native artifact recipe tree does not match this checkout")
             else:
                 verify_android_recipe_delta(platform, source_commit, producer_tree)
@@ -478,56 +523,37 @@ def _extract_native_artifact(
     return directory / archive_name
 
 
-def reuse_native(
+def _reuse_native_from_run(
     run_id: str,
     platform: str,
     label: str,
     branch: str,
     repository: str,
-    require_reuse: bool = False,
-) -> bool:
-    def unavailable(reason: str) -> bool:
-        write_hit(False)
-        if require_reuse:
-            print(f"Required native reuse failed ({reason}).", file=sys.stderr)
-            return False
-        print(f"Native reuse unavailable ({reason}); {platform} will build from source.")
-        return True
-
-    if not run_id:
-        return unavailable("input: producer run id missing")
-    if not re.fullmatch(r"[0-9]+", run_id):
-        return unavailable("input: producer run id invalid")
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
-        return unavailable("input: repository invalid")
-    if not re.fullmatch(r"[A-Za-z0-9._-]+", label):
-        return unavailable("input: artifact label invalid")
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    if not token:
-        return unavailable("authentication: token missing; workflow requires actions:read")
-    job_names = {
-        "macos": "macos",
-        "ios": "apple-mobile (ios)",
-        "tvos": "apple-mobile (tvos)",
-        "android": "android",
-        "windows": "windows",
-    }
-    temporary = pathlib.Path(os.environ.get("RUNNER_TEMP", ".")) / "native-artifact-reuse"
+    token: str,
+    temporary: pathlib.Path,
+) -> str | None:
     try:
         api = "https://api.github.com/repos/" + repository
         run = _github_json(f"{api}/actions/runs/{run_id}", token, "run lookup")
         run_id_value = int(run_id)
         if run.get("id") != run_id_value:
-            return unavailable("run validation: id mismatch")
+            return "run validation: id mismatch"
         if run.get("head_branch") != branch:
-            return unavailable("run validation: ref mismatch")
+            return "run validation: ref mismatch"
         if run.get("event") != "workflow_dispatch":
-            return unavailable("run validation: dispatch event mismatch")
+            return "run validation: dispatch event mismatch"
         if run.get("path") != ".github/workflows/release.yml":
-            return unavailable("run validation: workflow path mismatch")
+            return "run validation: workflow path mismatch"
         source_commit = run.get("head_sha", "")
         if not isinstance(source_commit, str) or not re.fullmatch(r"[0-9a-f]{40}", source_commit):
-            return unavailable("run validation: source commit invalid")
+            return "run validation: source commit invalid"
+        job_names = {
+            "macos": "macos",
+            "ios": "apple-mobile (ios)",
+            "tvos": "apple-mobile (tvos)",
+            "android": "android",
+            "windows": "windows",
+        }
         jobs = _github_json(f"{api}/actions/runs/{run_id}/jobs?per_page=100", token, "job inventory")
         job = next((item for item in jobs.get("jobs", []) if item.get("name") == job_names[platform]), None)
         if (
@@ -536,27 +562,27 @@ def reuse_native(
             or job.get("run_id") != run_id_value
             or job.get("head_sha") != source_commit
         ):
-            return unavailable("job validation: platform producer not successful")
+            return "job validation: platform producer not successful"
         artifact_name = f"GenoTV-native-{platform}-{label}"
         inventory = _github_json(f"{api}/actions/runs/{run_id}/artifacts?per_page=100", token, "artifact inventory")
         artifact = next((item for item in inventory.get("artifacts", []) if item.get("name") == artifact_name), None)
         if not artifact:
-            return unavailable("artifact inventory: matching artifact not found")
+            return "artifact inventory: matching artifact not found"
         if artifact.get("expired"):
-            return unavailable("artifact inventory: matching artifact expired")
+            return "artifact inventory: matching artifact expired"
         artifact_run = artifact.get("workflow_run") or {}
         if (
             artifact_run.get("id") != run_id_value
             or artifact_run.get("head_sha") != source_commit
             or artifact_run.get("head_branch") != branch
         ):
-            return unavailable("artifact validation: run provenance mismatch")
+            return "artifact validation: run provenance mismatch"
         artifact_id = artifact.get("id")
         if not isinstance(artifact_id, int):
-            return unavailable("artifact validation: id invalid")
+            return "artifact validation: id invalid"
         digest = artifact.get("digest") or ""
         if not isinstance(digest, str):
-            return unavailable("artifact validation: digest metadata invalid")
+            return "artifact validation: digest metadata invalid"
         shutil.rmtree(temporary, ignore_errors=True)
         temporary.mkdir(parents=True)
         artifact_url = f"{api}/actions/artifacts/{artifact_id}/zip"
@@ -586,21 +612,60 @@ def reuse_native(
                 allow_android_recipe_delta=True,
             )
         except RuntimeError as error:
-            return unavailable(f"native artifact validation: {error}")
+            return f"native artifact validation: {error}"
         shutil.copy2(archive, pathlib.Path.cwd() / archive.name)
         shutil.copy2(pathlib.Path(str(archive) + ".sha256"), pathlib.Path.cwd() / f"{archive.name}.sha256")
         print(f"Reused {platform} native artifact (run={run_id}, job=success, artifact=verified).")
-        write_hit(True)
-        return True
+        return None
     except NativeReuseFailure as error:
+        return str(error)
+    except subprocess.CalledProcessError as error:
+        return f"checkout/history validation: {_format_git_error(error)}"
+    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        return f"artifact verification: {type(error).__name__}: {error}"
+    finally:
         shutil.rmtree(temporary, ignore_errors=True)
-        return unavailable(str(error))
-    except subprocess.CalledProcessError:
-        shutil.rmtree(temporary, ignore_errors=True)
-        return unavailable("checkout/history validation: Git command failed")
-    except (RuntimeError, OSError, subprocess.SubprocessError):
-        shutil.rmtree(temporary, ignore_errors=True)
-        return unavailable("artifact verification: failed")
+
+
+def reuse_native(
+    run_id: str,
+    platform: str,
+    label: str,
+    branch: str,
+    repository: str,
+    require_reuse: bool = False,
+) -> bool:
+    def unavailable(reason: str) -> bool:
+        write_hit(False)
+        if require_reuse:
+            print(f"Required native reuse failed ({reason}).", file=sys.stderr)
+            return False
+        print(f"Native reuse unavailable ({reason}); {platform} will build from source.")
+        return True
+
+    if not run_id or not run_id.strip():
+        return unavailable("input: producer run id missing")
+    run_ids = [part.strip() for part in run_id.split(",") if part.strip()]
+    if not run_ids or any(not re.fullmatch(r"[0-9]+", candidate) for candidate in run_ids):
+        return unavailable("input: producer run id invalid")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        return unavailable("input: repository invalid")
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", label):
+        return unavailable("input: artifact label invalid")
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token:
+        return unavailable("authentication: token missing; workflow requires actions:read")
+    temporary = pathlib.Path(os.environ.get("RUNNER_TEMP", ".")) / "native-artifact-reuse"
+    failures = []
+    for candidate in run_ids:
+        failure = _reuse_native_from_run(
+            candidate, platform, label, branch, repository, token, temporary
+        )
+        if failure is None:
+            write_hit(True)
+            return True
+        failures.append(f"run {candidate}: {failure}" if len(run_ids) > 1 else failure)
+    return unavailable("; ".join(failures))
 
 
 def main() -> int:
@@ -617,6 +682,7 @@ def main() -> int:
     parser.add_argument("--source-directory", type=pathlib.Path)
     parser.add_argument("--native-run-id", default="")
     parser.add_argument("--require-reuse", action="store_true")
+    parser.add_argument("--allow-android-recipe-delta", action="store_true")
     parser.add_argument("artifact", type=pathlib.Path, nargs="?")
     args = parser.parse_args()
     if args.reuse_native:
@@ -637,7 +703,13 @@ def main() -> int:
     try:
         app_platform = "android" if args.platform.startswith("android-") else args.platform
         if args.verify_native:
-            verify_native(args.artifact, args.platform, args.label, args.source_commit)
+            verify_native(
+                args.artifact,
+                args.platform,
+                args.label,
+                args.source_commit,
+                allow_android_recipe_delta=args.allow_android_recipe_delta,
+            )
             print(f"Native artifact restore passed: platform={args.platform}, provenance=matched")
             return 0
         if args.platform == "macos-dmg":
@@ -688,7 +760,10 @@ def main() -> int:
             check_apple(app_platform, apple_plists)
             if has_profile:
                 raise RuntimeError("Unsigned Apple test package unexpectedly contains a provisioning profile")
-    except (OSError, zipfile.BadZipFile, RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+    except subprocess.CalledProcessError as error:
+        print(f"Package audit failed: {_format_git_error(error)}", file=sys.stderr)
+        return 1
+    except (OSError, zipfile.BadZipFile, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"Package audit failed: {error}", file=sys.stderr)
         return 1
     print(f"Package audit passed: platform={app_platform}, entries={entries}, personal_path_findings=0")

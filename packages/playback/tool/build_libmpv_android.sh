@@ -157,7 +157,7 @@ cp helper-$abi/libmediakitandroidhelper.so "$dest/"
 if [ "$abi" = armeabi-v7a ]; then
   # The pinned NDK records __FILE__ for abort diagnostics. The build tools also
   # embed their arguments in version logs. Keep those strings and their offsets.
-  python3 - "$toolchain/bin/llvm-readelf" "$PWD" "$dest/libmpv.so" "$dest/libmediakitandroidhelper.so" <<'PY'
+  python3 - "$toolchain/bin/llvm-readelf" "$PWD" "$host" "$dest/libmpv.so" "$dest/libmediakitandroidhelper.so" <<'PY'
 import hashlib
 import os
 from pathlib import Path
@@ -165,12 +165,19 @@ import re
 import subprocess
 import sys
 
-expected = "60fd666e15df97c9841c94cf516dd0c4783e7d9e96bb308e0563b6888578169d"
+# NDK r25c (25.2.9519653) libc++abi.a embeds the buildbot __FILE__ for abort_message.cpp:
+# - darwin-x86_64: /Volumes/Android/buildbot/src/android/ndk-r25-release/toolchain/llvm-project/libcxx/../../../toolchain/llvm-project/libcxxabi/src/abort_message.cpp (147B)
+# - linux-x86_64:  /buildbot/src/android/ndk-r25-release/toolchain/llvm-project/libcxx/../../../toolchain/llvm-project/libcxxabi/src/abort_message.cpp (131B)
+expected_by_host = {
+    "darwin-x86_64": "60fd666e15df97c9841c94cf516dd0c4783e7d9e96bb308e0563b6888578169d",
+    "linux-x86_64": "a6273f763f60c35c60761c54d4cfdacdaf59e3bdd9945c651196ecebfa7feea4",
+}
+expected = expected_by_host[sys.argv[3]]
 filename = b"abort_message.cpp"
 build_dir = Path(sys.argv[2])
 prefixes = {os.fsencode(folder) + b"/" for folder in (build_dir, build_dir.resolve())}
 updates = []
-for name in sys.argv[3:]:
+for name in sys.argv[4:]:
     path = Path(name)
     data = path.read_bytes()
     sections = subprocess.check_output([sys.argv[1], "--wide", "--sections", name], text=True)
