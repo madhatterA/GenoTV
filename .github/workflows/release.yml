@@ -192,6 +192,58 @@ jobs:
           bash packages/cast/tool/build_remux_ios.sh
           bash packages/transport/tool/build_libaria2_ios.sh
           bash packages/transport/tool/build_libtorrent_ios.sh
+      - name: Sanitize iOS framework source paths
+        if: matrix.platform == 'ios' && steps.native_reuse.outputs.hit != 'true'
+        run: |
+          python3 - <<'PY'
+          import pathlib, plistlib, shutil, subprocess
+
+          root = pathlib.Path('packages/media_kit_libs_ios_video/ios/Frameworks')
+          normalized = {'Mpv', 'Avcodec', 'Avfilter', 'Avformat', 'Avutil', 'Swresample', 'Swscale'}
+          # Packaging publishes arm64-only simulator slices but retains the unreferenced upstream slice.
+          for name in sorted(normalized):
+              xc = root / (name + '.xcframework')
+              info = plistlib.loads((xc / 'Info.plist').read_bytes())
+              identifiers = {item['LibraryIdentifier'] for item in info['AvailableLibraries']}
+              stale = xc / 'ios-arm64_x86_64-simulator'
+              if stale.is_dir():
+                  assert stale.name not in identifiers and 'ios-arm64-simulator' in identifiers, xc
+                  shutil.rmtree(stale)
+
+          def run(*args):
+              subprocess.run([str(arg) for arg in args], check=True)
+
+          for info_path in sorted(root.glob('*.xcframework/*/*.framework/Info.plist')):
+              folder = info_path.parent
+              info = plistlib.loads(info_path.read_bytes())
+              binary = folder / info['CFBundleExecutable']
+              if not binary.is_file() or b'/Users/' not in binary.read_bytes():
+                  continue
+              symbols = subprocess.check_output(['nm', '-g', str(binary)])
+              links = subprocess.check_output(['otool', '-L', str(binary)])
+              # A fresh ad-hoc signature repairs legacy LINKEDIT layouts so strip can process every slice.
+              run('codesign', '--force', '--sign', '-', binary)
+              run('strip', '-S', binary)
+              data = binary.read_bytes()
+              # Some libxml2 __FILE__ strings are not debug data. Replace only complete printable
+              # NUL-terminated strings, retaining every offset and refusing ambiguous binary data.
+              while b'/Users/' in data:
+                  pos = data.index(b'/Users/')
+                  start = data.rfind(b'\0', 0, pos) + 1
+                  end = data.find(b'\0', pos)
+                  assert end >= 0, binary
+                  value = data[start:end]
+                  assert 8 <= len(value) <= 4096 and all(32 <= byte < 127 for byte in value), binary
+                  replacement = b'./source'
+                  assert len(replacement) <= len(value), binary
+                  data = data[:start] + replacement + bytes(len(value) - len(replacement)) + data[end:]
+              binary.write_bytes(data)
+              assert subprocess.check_output(['nm', '-g', str(binary)]) == symbols, binary
+              assert subprocess.check_output(['otool', '-L', str(binary)]) == links, binary
+              run('codesign', '--force', '--sign', '-', folder)
+              run('codesign', '--verify', '--strict', folder)
+              print('Sanitized ' + folder.relative_to(root).as_posix())
+          PY
       - name: Audit and package native outputs
         if: steps.native_reuse.outputs.hit != 'true'
         env:
