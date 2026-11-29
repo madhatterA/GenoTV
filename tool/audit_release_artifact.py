@@ -5,17 +5,25 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
+import io
 import json
 import os
 import pathlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zipfile
+import zlib
 from collections.abc import Iterator
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 import plistlib
 
@@ -362,10 +370,141 @@ def write_hit(value: bool) -> None:
             stream.write(f"hit={'true' if value else 'false'}\n")
 
 
-def reuse_native(run_id: str, platform: str, label: str, branch: str, repository: str) -> None:
-    if not run_id:
+class NativeReuseFailure(RuntimeError):
+    def __init__(self, stage: str, reason: str):
+        self.stage = stage
+        self.reason = reason
+        super().__init__(f"{stage}: {reason}")
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _github_get(url: str, token: str, stage: str):
+    request = Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    try:
+        return build_opener(_NoRedirect).open(request, timeout=60)
+    except HTTPError as error:
+        if error.code not in {301, 302, 303, 307, 308}:
+            raise NativeReuseFailure(stage, f"HTTP {error.code} ({_http_status_reason(error.code)})") from None
+        location = error.headers.get("Location", "")
+        error.close()
+        redirect = urlsplit(location)
+        host = (redirect.hostname or "").lower()
+        if redirect.scheme != "https" or not (
+            host.endswith(".blob.core.windows.net") or host.endswith(".githubusercontent.com")
+        ):
+            raise NativeReuseFailure(stage, "redirect destination rejected") from None
+        try:
+            return urlopen(Request(location), timeout=120)
+        except HTTPError as redirect_error:
+            raise NativeReuseFailure(stage, f"signed download HTTP {redirect_error.code}") from None
+        except (URLError, TimeoutError, OSError):
+            raise NativeReuseFailure(stage, "signed download network error") from None
+    except (URLError, TimeoutError, OSError):
+        raise NativeReuseFailure(stage, "network error") from None
+
+
+def _http_status_reason(status: int) -> str:
+    return {
+        401: "token missing or invalid",
+        403: "actions:read permission or rate limit",
+        404: "not found or not accessible",
+    }.get(status, "request rejected")
+
+
+def _github_json(url: str, token: str, stage: str) -> dict:
+    try:
+        with _github_get(url, token, stage) as response:
+            value = json.loads(response.read())
+    except NativeReuseFailure:
+        raise
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise NativeReuseFailure(stage, "invalid API response") from None
+    if not isinstance(value, dict):
+        raise NativeReuseFailure(stage, "invalid API response")
+    return value
+
+
+def _extract_native_artifact(
+    response,
+    directory: pathlib.Path,
+    platform: str,
+    expected_digest: str = "",
+) -> pathlib.Path:
+    archive_name = f"GenoTV-native-{platform}.tar.gz"
+    expected_names = {archive_name, archive_name + ".sha256"}
+    seen = set()
+    try:
+        payload = response.read()
+    except http.client.IncompleteRead:
+        raise NativeReuseFailure("artifact download", "incomplete response") from None
+    except (http.client.HTTPException, OSError):
+        raise NativeReuseFailure("artifact download", "network error") from None
+    try:
+        if expected_digest.startswith("sha256:") and hashlib.sha256(payload).hexdigest() != expected_digest[7:]:
+            raise NativeReuseFailure("artifact download", "GitHub artifact digest mismatch")
+        with zipfile.ZipFile(io.BytesIO(payload)) as artifact:
+            for info in artifact.infolist():
+                name = info.filename
+                mode = info.external_attr >> 16
+                if (
+                    info.is_dir()
+                    or name not in expected_names
+                    or name in seen
+                    or stat.S_ISLNK(mode)
+                    or info.file_size > 512 * 1024 * 1024
+                ):
+                    raise NativeReuseFailure("artifact extraction", "unexpected archive entry")
+                seen.add(name)
+                (directory / name).write_bytes(artifact.read(info))
+    except NativeReuseFailure:
+        raise
+    except http.client.IncompleteRead:
+        raise NativeReuseFailure("artifact download", "incomplete response") from None
+    except (zipfile.BadZipFile, OSError, RuntimeError, zlib.error):
+        raise NativeReuseFailure("artifact extraction", "invalid artifact archive") from None
+    if seen != expected_names:
+        raise NativeReuseFailure("artifact extraction", "required archive files missing")
+    return directory / archive_name
+
+
+def reuse_native(
+    run_id: str,
+    platform: str,
+    label: str,
+    branch: str,
+    repository: str,
+    require_reuse: bool = False,
+) -> bool:
+    def unavailable(reason: str) -> bool:
         write_hit(False)
-        return
+        if require_reuse:
+            print(f"Required native reuse failed ({reason}).", file=sys.stderr)
+            return False
+        print(f"Native reuse unavailable ({reason}); {platform} will build from source.")
+        return True
+
+    if not run_id:
+        return unavailable("input: producer run id missing")
+    if not re.fullmatch(r"[0-9]+", run_id):
+        return unavailable("input: producer run id invalid")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        return unavailable("input: repository invalid")
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", label):
+        return unavailable("input: artifact label invalid")
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token:
+        return unavailable("authentication: token missing; workflow requires actions:read")
     job_names = {
         "macos": "macos",
         "ios": "apple-mobile (ios)",
@@ -375,54 +514,93 @@ def reuse_native(run_id: str, platform: str, label: str, branch: str, repository
     }
     temporary = pathlib.Path(os.environ.get("RUNNER_TEMP", ".")) / "native-artifact-reuse"
     try:
-        metadata = json.loads(
-            subprocess.check_output(
-                [
-                    "gh", "run", "view", run_id, "--repo", repository,
-                    "--json", "databaseId,status,headBranch,headSha,event,workflowName,jobs",
-                ],
-                text=True,
-                stderr=subprocess.DEVNULL,
-            )
-        )
+        api = "https://api.github.com/repos/" + repository
+        run = _github_json(f"{api}/actions/runs/{run_id}", token, "run lookup")
+        run_id_value = int(run_id)
+        if run.get("id") != run_id_value:
+            return unavailable("run validation: id mismatch")
+        if run.get("head_branch") != branch:
+            return unavailable("run validation: ref mismatch")
+        if run.get("event") != "workflow_dispatch":
+            return unavailable("run validation: dispatch event mismatch")
+        if run.get("path") != ".github/workflows/release.yml":
+            return unavailable("run validation: workflow path mismatch")
+        source_commit = run.get("head_sha", "")
+        if not isinstance(source_commit, str) or not re.fullmatch(r"[0-9a-f]{40}", source_commit):
+            return unavailable("run validation: source commit invalid")
+        jobs = _github_json(f"{api}/actions/runs/{run_id}/jobs?per_page=100", token, "job inventory")
+        job = next((item for item in jobs.get("jobs", []) if item.get("name") == job_names[platform]), None)
         if (
-            str(metadata.get("databaseId")) != run_id
-            or metadata.get("headBranch") != branch
-            or metadata.get("event") != "workflow_dispatch"
-            or metadata.get("workflowName") != "release"
+            not job
+            or job.get("conclusion") != "success"
+            or job.get("run_id") != run_id_value
+            or job.get("head_sha") != source_commit
         ):
-            raise RuntimeError("producer run/ref mismatch")
-        job = next((item for item in metadata.get("jobs", []) if item.get("name") == job_names[platform]), None)
-        if not job or job.get("conclusion") != "success":
-            raise RuntimeError("platform producer did not succeed")
-        source_commit = metadata.get("headSha", "")
-        if not re.fullmatch(r"[0-9a-f]{40}", source_commit):
-            raise RuntimeError("producer source commit is invalid")
+            return unavailable("job validation: platform producer not successful")
+        artifact_name = f"GenoTV-native-{platform}-{label}"
+        inventory = _github_json(f"{api}/actions/runs/{run_id}/artifacts?per_page=100", token, "artifact inventory")
+        artifact = next((item for item in inventory.get("artifacts", []) if item.get("name") == artifact_name), None)
+        if not artifact:
+            return unavailable("artifact inventory: matching artifact not found")
+        if artifact.get("expired"):
+            return unavailable("artifact inventory: matching artifact expired")
+        artifact_run = artifact.get("workflow_run") or {}
+        if (
+            artifact_run.get("id") != run_id_value
+            or artifact_run.get("head_sha") != source_commit
+            or artifact_run.get("head_branch") != branch
+        ):
+            return unavailable("artifact validation: run provenance mismatch")
+        artifact_id = artifact.get("id")
+        if not isinstance(artifact_id, int):
+            return unavailable("artifact validation: id invalid")
+        digest = artifact.get("digest") or ""
+        if not isinstance(digest, str):
+            return unavailable("artifact validation: digest metadata invalid")
         shutil.rmtree(temporary, ignore_errors=True)
         temporary.mkdir(parents=True)
-        artifact_name = f"GenoTV-native-{platform}-{label}"
-        subprocess.run(
-            ["gh", "run", "download", run_id, "--repo", repository, "--name", artifact_name, "--dir", str(temporary)],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        archive = temporary / f"GenoTV-native-{platform}.tar.gz"
-        verify_native(
-            archive,
-            platform,
-            label,
-            source_commit,
-            allow_android_recipe_delta=True,
-        )
+        artifact_url = f"{api}/actions/artifacts/{artifact_id}/zip"
+        for attempt in range(3):
+            try:
+                with _github_get(artifact_url, token, "artifact download") as response:
+                    archive = _extract_native_artifact(
+                        response, temporary, platform, digest
+                    )
+                break
+            except NativeReuseFailure as error:
+                retryable = error.stage == "artifact download" and (
+                    error.reason in {"incomplete response", "network error", "signed download network error"}
+                    or error.reason.startswith("signed download HTTP 5")
+                )
+                if not retryable or attempt == 2:
+                    raise
+                shutil.rmtree(temporary, ignore_errors=True)
+                temporary.mkdir(parents=True)
+                time.sleep(attempt + 1)
+        try:
+            verify_native(
+                archive,
+                platform,
+                label,
+                source_commit,
+                allow_android_recipe_delta=True,
+            )
+        except RuntimeError as error:
+            return unavailable(f"native artifact validation: {error}")
         shutil.copy2(archive, pathlib.Path.cwd() / archive.name)
         shutil.copy2(pathlib.Path(str(archive) + ".sha256"), pathlib.Path.cwd() / f"{archive.name}.sha256")
-        print(f"Reused {platform} native artifact from run {run_id} on branch {branch}.")
+        print(f"Reused {platform} native artifact (run={run_id}, job=success, artifact=verified).")
         write_hit(True)
-    except Exception as error:
+        return True
+    except NativeReuseFailure as error:
         shutil.rmtree(temporary, ignore_errors=True)
-        print(f"Native reuse unavailable ({type(error).__name__}); {platform} will build from source.")
-        write_hit(False)
+        return unavailable(str(error))
+    except subprocess.CalledProcessError:
+        shutil.rmtree(temporary, ignore_errors=True)
+        return unavailable("checkout/history validation: Git command failed")
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        shutil.rmtree(temporary, ignore_errors=True)
+        return unavailable("artifact verification: failed")
 
 
 def main() -> int:
@@ -438,21 +616,20 @@ def main() -> int:
     parser.add_argument("--source-commit", default="")
     parser.add_argument("--source-directory", type=pathlib.Path)
     parser.add_argument("--native-run-id", default="")
+    parser.add_argument("--require-reuse", action="store_true")
     parser.add_argument("artifact", type=pathlib.Path, nargs="?")
     args = parser.parse_args()
     if args.reuse_native:
-        try:
-            reuse_native(
-                args.native_run_id,
-                args.platform,
-                args.label,
-                os.environ.get("GITHUB_REF_NAME", ""),
-                os.environ.get("GITHUB_REPOSITORY", ""),
-            )
-            return 0
-        except KeyError as error:
-            print(f"Native artifact reuse failed: unknown platform", file=sys.stderr)
-            return 1
+        if args.require_reuse and args.platform != "windows":
+            parser.error("--require-reuse is only supported for the Windows native producer")
+        return 0 if reuse_native(
+            args.native_run_id,
+            args.platform,
+            args.label,
+            os.environ.get("GITHUB_REF_NAME", ""),
+            os.environ.get("GITHUB_REPOSITORY", ""),
+            args.require_reuse,
+        ) else 1
     if not args.artifact:
         parser.error("artifact path is required")
     if not args.artifact.is_file():

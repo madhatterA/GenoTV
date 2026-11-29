@@ -12,6 +12,11 @@ on:
         description: Reuse successful same-ref native artifacts from this workflow run when recipes match; failed or missing platforms rebuild
         required: false
         type: string
+      require-windows-native-reuse:
+        description: Fail before Windows source compilation if its artifact from native-run-id cannot be reused
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -308,8 +313,12 @@ jobs:
           NATIVE_RUN_ID: ${{ inputs['native-run-id'] }}
           NATIVE_PLATFORM: windows
           NATIVE_LABEL: ${{ inputs.version }}
+          REQUIRE_NATIVE_REUSE: ${{ inputs['require-windows-native-reuse'] }}
         shell: bash
-        run: python tool/audit_release_artifact.py --reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --native-run-id "$NATIVE_RUN_ID"
+        run: |
+          args=(--reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --native-run-id "$NATIVE_RUN_ID")
+          if [[ "${REQUIRE_NATIVE_REUSE:-false}" == true ]]; then args+=(--require-reuse); fi
+          python tool/audit_release_artifact.py "${args[@]}"
       - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
         if: steps.native_reuse.outputs.hit != 'true'
         with:
