@@ -252,6 +252,7 @@ jobs:
           NATIVE_RUN_ID: ${{ inputs['native-run-id'] }}
           NATIVE_PLATFORM: windows
           NATIVE_LABEL: ${{ inputs.version }}
+        shell: bash
         run: python tool/audit_release_artifact.py --reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --native-run-id "$NATIVE_RUN_ID"
       - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
         if: steps.native_reuse.outputs.hit != 'true'
