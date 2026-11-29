@@ -64,7 +64,7 @@ jobs:
         run: |
           bash packages/playback/tool/build_libmpv_macos_ci.sh
           bash packages/transport/tool/build_libaria2_macos.sh
-          bash packages/transport/tool/build_libtorrent_macos.sh
+          bash packages/transport/tool/build_libtorrent_macos.sh "$RUNNER_TEMP/transport-macos-source"
           CAST_FFMPEG_CACHE="$RUNNER_TEMP/cast-ffmpeg" bash packages/cast/tool/build_remux.sh
       - name: Audit and package native outputs
         if: steps.native_reuse.outputs.hit != 'true'
