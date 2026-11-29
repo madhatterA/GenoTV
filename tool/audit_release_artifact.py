@@ -10,6 +10,7 @@ import io
 import json
 import os
 import pathlib
+import posixpath
 import re
 import shutil
 import stat
@@ -360,7 +361,57 @@ def verify_android_recipe_delta(platform: str, source_commit: str, producer_tree
         raise RuntimeError("target platform recipe inputs changed since the producer run")
 
 
+def _read_native_file(
+    archive: tarfile.TarFile, members: dict[str, tarfile.TarInfo], name: str
+) -> bytes:
+    seen = set()
+    for _ in range(len(members) + 1):
+        name = posixpath.normpath(name)
+        if name in seen or name == ".." or name.startswith("../") or name.startswith("/"):
+            raise RuntimeError("native artifact contains an invalid file link")
+        seen.add(name)
+        parts = name.split("/")
+        followed_link = False
+        for index in range(len(parts)):
+            prefix = "/".join(parts[: index + 1])
+            member = members.get(prefix)
+            if member is None:
+                continue
+            if member.issym() or member.islnk():
+                target = member.linkname
+                if member.issym():
+                    target = posixpath.join(posixpath.dirname(prefix), target)
+                name = posixpath.join(target, *parts[index + 1 :])
+                followed_link = True
+                break
+            if index + 1 < len(parts) and not member.isdir():
+                raise RuntimeError("native artifact file path is invalid")
+        if followed_link:
+            continue
+        member = members.get(name)
+        if member is None or not member.isfile():
+            raise RuntimeError("native artifact staged file is missing or not regular")
+        extracted = archive.extractfile(member)
+        if extracted is None:
+            raise RuntimeError("native artifact staged file could not be read")
+        return extracted.read()
+    raise RuntimeError("native artifact file link chain is invalid")
+
+
 def verify_native(
+    path: pathlib.Path,
+    platform: str,
+    label: str,
+    source_commit: str,
+    allow_android_recipe_delta: bool = False,
+) -> None:
+    try:
+        _verify_native(path, platform, label, source_commit, allow_android_recipe_delta)
+    except (KeyError, tarfile.TarError, json.JSONDecodeError, UnicodeDecodeError):
+        raise RuntimeError("native artifact archive structure is invalid") from None
+
+
+def _verify_native(
     path: pathlib.Path,
     platform: str,
     label: str,
@@ -402,9 +453,9 @@ def verify_native(
         files = manifest.get("files")
         if not isinstance(files, dict) or not files:
             raise RuntimeError("native artifact file manifest is empty")
+        archive_members = {member.name: member for member in archive.getmembers()}
         for name, expected_hash in files.items():
-            member = archive.extractfile(name)
-            if member is None or hashlib.sha256(member.read()).hexdigest() != expected_hash:
+            if hashlib.sha256(_read_native_file(archive, archive_members, name)).hexdigest() != expected_hash:
                 raise RuntimeError("native artifact staged-file checksum mismatch")
 
 
