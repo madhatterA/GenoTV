@@ -181,6 +181,10 @@ jobs:
         env:
           ARIA2_SOURCE: ${{ runner.temp }}/aria2
         run: |
+          if [[ "$LIBMPV_PLATFORM" == tvos ]]; then
+            # Match rustc's sysroot query to cargo's build-std toolchain so both tvOS slices remap std paths.
+            export RUSTUP_TOOLCHAIN=nightly
+          fi
           timeout 270m bash packages/playback/tool/build_libmpv_ios_metal.sh
           if [[ "$LIBMPV_PLATFORM" == tvos ]]; then
             python3 packages/playback/tool/package_tvos_frameworks.py
