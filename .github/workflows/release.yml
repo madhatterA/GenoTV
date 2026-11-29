@@ -83,8 +83,13 @@ jobs:
           if not files: raise SystemExit('No native outputs found')
           roots = [os.environ.get(k, '') for k in ('HOME', 'GITHUB_WORKSPACE', 'RUNNER_TEMP')]
           patterns = [b'/Users/', b'/home/runner/', b'/_work/', b'C:\\Users\\'] + [r.encode() for r in roots if r]
-          hits = [(p.relative_to(root).as_posix(), sum(p.read_bytes().count(x) for x in patterns)) for p in files if any(x in p.read_bytes() for x in patterns)]
-          if hits: raise SystemExit(f'Privacy scan failed for {len(hits)} native files')
+          labels = ['users-home-prefix', 'runner-home-prefix', 'worktree-prefix', 'windows-user-prefix'] + [f'environment-{k}' for k in ('HOME', 'GITHUB_WORKSPACE', 'RUNNER_TEMP') if os.environ.get(k)]
+          hits = []
+          for p in files:
+            data = p.read_bytes()
+            matched = [f'{label}={data.count(marker)}' for label, marker in zip(labels, patterns) if marker in data]
+            if matched: hits.append(f'{p.relative_to(root).as_posix()} [{", ".join(matched)}]')
+          if hits: raise SystemExit(f'Privacy scan failed for {len(hits)} native files: {"; ".join(hits)}')
           recipe = subprocess.check_output(['git','ls-files','packages/playback/tool','packages/transport/tool','packages/cast/tool','packages/playback/native','packages/transport/src','packages/cast/native'], text=True).splitlines()
           tree = hashlib.sha256(''.join(f'{p}:{hashlib.sha256((root/p).read_bytes()).hexdigest()}\n' for p in recipe if (root/p).is_file()).encode()).hexdigest()
           manifest = {'platform':'macos','label':os.environ['ARTIFACT_LABEL'],'source_commit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'recipe_tree_sha256':tree,'files':{p.relative_to(root).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in files}}
@@ -184,14 +189,24 @@ jobs:
           ARTIFACT_LABEL: ${{ inputs.version }}
           NATIVE_PLATFORM: ${{ matrix.platform }}
         run: |
-          paths=("packages/media_kit_libs_ios_video/ios/Frameworks" "packages/transport/${{ matrix.platform }}/libs" "packages/cast/${{ matrix.platform }}/libs")
           python3 - <<'PY'
           import hashlib, json, os, pathlib, subprocess, tarfile
-          root=pathlib.Path.cwd(); names=os.environ['NATIVE_PLATFORM']; paths=[f'packages/media_kit_libs_ios_video/ios/Frameworks',f'packages/transport/{names}/libs',f'packages/cast/{names}/libs']
-          files=[p for d in paths for p in (root/d).rglob('*') if p.is_file()]
-          if not files: raise SystemExit('No native outputs found')
+          root=pathlib.Path.cwd(); names=os.environ['NATIVE_PLATFORM']
+          video_frameworks='packages/media_kit_libs_tvos_video/tvos/Frameworks' if names == 'tvos' else 'packages/media_kit_libs_ios_video/ios/Frameworks'
+          paths=[video_frameworks,f'packages/transport/{names}/libs',f'packages/cast/{names}/libs']
+          missing=[d for d in paths if not (root/d).is_dir()]
+          if missing: raise SystemExit(f'Required native output directories missing: {", ".join(missing)}')
+          groups={d:[p for p in (root/d).rglob('*') if p.is_file()] for d in paths}
+          empty=[d for d in paths if not groups[d]]
+          if empty: raise SystemExit(f'Required native output directories empty: {", ".join(empty)}')
+          files=[p for d in paths for p in groups[d]]
           markers=[b'/Users/',b'/home/runner/',b'/_work/',b'C:\\Users\\']+[os.environ[k].encode() for k in ('HOME','GITHUB_WORKSPACE','RUNNER_TEMP') if os.environ.get(k)]
-          if any(any(m in p.read_bytes() for m in markers) for p in files): raise SystemExit(f'Privacy scan failed for {sum(any(m in p.read_bytes() for m in markers) for p in files)} native files')
+          labels=['users-home-prefix','runner-home-prefix','worktree-prefix','windows-user-prefix']+[f'environment-{k}' for k in ('HOME','GITHUB_WORKSPACE','RUNNER_TEMP') if os.environ.get(k)]
+          hits=[]
+          for p in files:
+            data=p.read_bytes(); matched=[f'{label}={data.count(marker)}' for label,marker in zip(labels,markers) if marker in data]
+            if matched: hits.append(f'{p.relative_to(root).as_posix()} [{", ".join(matched)}]')
+          if hits: raise SystemExit(f'Privacy scan failed for {len(hits)} native files: {"; ".join(hits)}')
           recipe=subprocess.check_output(['git','ls-files','packages/playback/tool','packages/transport/tool','packages/cast/tool','packages/playback/native','packages/transport/src','packages/cast/native'],text=True).splitlines()
           tree=hashlib.sha256(''.join(f'{n}:{hashlib.sha256((root/n).read_bytes()).hexdigest()}\n' for n in recipe if (root/n).is_file()).encode()).hexdigest()
           manifest={'platform':names,'label':os.environ['ARTIFACT_LABEL'],'source_commit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'recipe_tree_sha256':tree,'files':{p.relative_to(root).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in files}}
@@ -259,7 +274,12 @@ jobs:
           files=[p for d in paths for p in (root/d).rglob('*') if p.is_file()]
           if not files: raise SystemExit('No native outputs found')
           markers=[b'/Users/',b'/home/runner/',b'/_work/',b'C:\\Users\\']+[os.environ[k].encode() for k in ('HOME','GITHUB_WORKSPACE','RUNNER_TEMP') if os.environ.get(k)]
-          if any(any(m in p.read_bytes() for m in markers) for p in files): raise SystemExit(f'Privacy scan failed for {sum(any(m in p.read_bytes() for m in markers) for p in files)} native files')
+          labels=['users-home-prefix','runner-home-prefix','worktree-prefix','windows-user-prefix']+[f'environment-{k}' for k in ('HOME','GITHUB_WORKSPACE','RUNNER_TEMP') if os.environ.get(k)]
+          hits=[]
+          for p in files:
+            data=p.read_bytes(); matched=[f'{label}={data.count(marker)}' for label,marker in zip(labels,markers) if marker in data]
+            if matched: hits.append(f'{p.relative_to(root).as_posix()} [{", ".join(matched)}]')
+          if hits: raise SystemExit(f'Privacy scan failed for {len(hits)} native files: {"; ".join(hits)}')
           recipe=subprocess.check_output(['git','ls-files','packages/playback/tool','packages/transport/tool','packages/cast/tool','packages/playback/native','packages/transport/src','packages/cast/native'],text=True).splitlines()
           tree=hashlib.sha256(''.join(f'{n}:{hashlib.sha256((root/n).read_bytes()).hexdigest()}\n' for n in recipe if (root/n).is_file()).encode()).hexdigest()
           manifest={'platform':'android','label':os.environ['ARTIFACT_LABEL'],'source_commit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'recipe_tree_sha256':tree,'files':{p.relative_to(root).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in files}}
@@ -326,7 +346,12 @@ jobs:
           files=[p for d in paths for p in (root/d).rglob('*') if p.is_file()]
           if not files: raise SystemExit('No native outputs found')
           markers=[b'/Users/',b'/home/runner/',b'/_work/',b'C:\\Users\\']+[os.environ[k].encode() for k in ('HOME','GITHUB_WORKSPACE','RUNNER_TEMP') if os.environ.get(k)]
-          if any(any(m in p.read_bytes() for m in markers) for p in files): raise SystemExit(f'Privacy scan failed for {sum(any(m in p.read_bytes() for m in markers) for m in files)} native files')
+          labels=['users-home-prefix','runner-home-prefix','worktree-prefix','windows-user-prefix']+[f'environment-{k}' for k in ('HOME','GITHUB_WORKSPACE','RUNNER_TEMP') if os.environ.get(k)]
+          hits=[]
+          for p in files:
+            data=p.read_bytes(); matched=[f'{label}={data.count(marker)}' for label,marker in zip(labels,markers) if marker in data]
+            if matched: hits.append(f'{p.relative_to(root).as_posix()} [{", ".join(matched)}]')
+          if hits: raise SystemExit(f'Privacy scan failed for {len(hits)} native files: {"; ".join(hits)}')
           recipe=subprocess.check_output(['git','ls-files','packages/playback/tool','packages/transport/tool','packages/cast/tool','packages/playback/native','packages/transport/src','packages/cast/native'],text=True).splitlines()
           tree=hashlib.sha256(''.join(f'{n}:{hashlib.sha256((root/n).read_bytes()).hexdigest()}\n' for n in recipe if (root/n).is_file()).encode()).hexdigest()
           manifest={'platform':'windows','label':os.environ['ARTIFACT_LABEL'],'source_commit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'recipe_tree_sha256':tree,'files':{p.relative_to(root).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in files}}
