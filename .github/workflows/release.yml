@@ -474,6 +474,13 @@ jobs:
           "$py" tool/audit_release_artifact.py --verify-native --allow-android-recipe-delta \
             --platform "${{ matrix.native }}" --label "$ARTIFACT_LABEL" "$archive"
           tar -xzf "$archive" -C .
+          if [[ "${{ matrix.target }}" == macos ]]; then
+            # Keep restored outputs newer than this checkout so pod script phases
+            # reuse the audited native binaries rather than rebuilding them.
+            touch packages/transport/macos/libs/libtransport_lt_shim.dylib \
+              packages/transport/macos/libs/libtransport_aria2_shim.dylib \
+              packages/cast/macos/libs/libcast_remux.dylib
+          fi
       - name: Install Android build tools
         if: startsWith(matrix.target, 'android-')
         shell: bash
