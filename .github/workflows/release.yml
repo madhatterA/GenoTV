@@ -481,6 +481,43 @@ jobs:
               packages/transport/macos/libs/libtransport_aria2_shim.dylib \
               packages/cast/macos/libs/libcast_remux.dylib
           fi
+      - name: Restore missing pinned Apple aria2 output
+        if: matrix.target == 'ios' || matrix.target == 'tvos'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          prefix="packages/transport/$TARGET/libs/libaria2"
+          if [[ -f "$prefix/libaria2.xcframework/Info.plist" ]]; then
+            exit 0
+          fi
+          # Legacy native archives omitted aria2 when its recipe used a
+          # working-directory-relative prefix. Rebuild only that missing pinned
+          # library and retain every verified output from the native artifact.
+          brew install autoconf automake libtool
+          aria2_source="$RUNNER_TEMP/aria2-$TARGET"
+          git init "$aria2_source"
+          git -C "$aria2_source" remote add origin https://github.com/aria2/aria2.git
+          git -C "$aria2_source" fetch --depth 1 origin 9e7273583f83e881e3ec067b523ba88724088d2f
+          test "$(git -C "$aria2_source" rev-parse FETCH_HEAD)" = 9e7273583f83e881e3ec067b523ba88724088d2f
+          git -C "$aria2_source" checkout --detach FETCH_HEAD
+          ARIA2_SOURCE="$aria2_source" ARIA2_PREFIX="$GITHUB_WORKSPACE/$prefix" \
+            LIBARIA2_PLATFORM="$TARGET" bash packages/transport/tool/build_libaria2_ios.sh
+          test -f "$prefix/libaria2.xcframework/$TARGET-arm64/libaria2.a"
+          test -f "$prefix/libaria2.xcframework/$TARGET-arm64-simulator/libaria2.a"
+          python3 - <<'PY'
+          import os
+          import pathlib
+          from tool.audit_release_artifact import environment_markers, file_findings
+
+          root = pathlib.Path('packages/transport') / os.environ['TARGET'] / 'libs/libaria2'
+          markers = environment_markers()
+          findings = [p.relative_to(root).as_posix() for p in root.rglob('*')
+                      if p.is_file() and file_findings(p.relative_to(root).as_posix(), p, markers)]
+          if findings:
+              raise SystemExit(f'Privacy scan failed for rebuilt aria2 files: {findings}')
+          PY
       - name: Install Android build tools
         if: startsWith(matrix.target, 'android-')
         shell: bash
