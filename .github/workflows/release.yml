@@ -473,7 +473,7 @@ jobs:
           if [[ "${{ runner.os }}" == Windows ]]; then py=python; fi
           "$py" tool/audit_release_artifact.py --verify-native --allow-android-recipe-delta \
             --platform "${{ matrix.native }}" --label "$ARTIFACT_LABEL" "$archive"
-          tar -xzf "$archive" -C "$GITHUB_WORKSPACE"
+          tar -xzf "$archive" -C .
       - name: Install Android build tools
         if: startsWith(matrix.target, 'android-')
         shell: bash
@@ -669,11 +669,25 @@ jobs:
           set -euo pipefail
           cd app
           flutter pub get
-          flutter build apk --release --target-platform android-arm,android-arm64,android-x64 --build-name=0.4.0-alpha --build-number="$BUILD_NUMBER"
+          build_apk() {
+            local platform="$1"
+            local attempt
+            for attempt in 1 2 3 4 5; do
+              if flutter build apk --release --target-platform "$platform" --build-name=0.4.0-alpha --build-number="$BUILD_NUMBER"; then
+                return 0
+              fi
+              if (( attempt == 5 )); then
+                echo "Android package build failed after ${attempt} attempts" >&2
+                return 1
+              fi
+              sleep "$((attempt * 15))"
+            done
+          }
+          build_apk android-arm,android-arm64,android-x64
           cp build/app/outputs/flutter-apk/app-release.apk ../GenoTV-v0.4-alpha-android-phone.apk
-          flutter build apk --release --target-platform android-arm64 --build-name=0.4.0-alpha --build-number="$BUILD_NUMBER"
+          build_apk android-arm64
           cp build/app/outputs/flutter-apk/app-release.apk ../GenoTV-v0.4-alpha-android-tv-64.apk
-          flutter build apk --release --target-platform android-arm --build-name=0.4.0-alpha --build-number="$BUILD_NUMBER"
+          build_apk android-arm
           cp build/app/outputs/flutter-apk/app-release.apk ../GenoTV-v0.4-alpha-android-tv-32.apk
       - name: Audit all Android packages before upload
         shell: bash
