@@ -190,7 +190,9 @@ jobs:
             python3 packages/playback/tool/package_tvos_frameworks.py
           fi
           bash packages/cast/tool/build_remux_ios.sh
-          bash packages/transport/tool/build_libaria2_ios.sh
+          ARIA2_PREFIX="$GITHUB_WORKSPACE/packages/transport/$LIBMPV_PLATFORM/libs/libaria2" \
+            bash packages/transport/tool/build_libaria2_ios.sh
+          test -f "packages/transport/$LIBMPV_PLATFORM/libs/libaria2/libaria2.xcframework/Info.plist"
           bash packages/transport/tool/build_libtorrent_ios.sh
       - name: Sanitize iOS framework source paths
         if: matrix.platform == 'ios' && steps.native_reuse.outputs.hit != 'true'
