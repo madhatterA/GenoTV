@@ -698,6 +698,9 @@ jobs:
           test -n "$sdkmanager" && test -x "$sdkmanager" || { echo 'Android sdkmanager not found under ANDROID_HOME/cmdline-tools' >&2; exit 1; }
           yes | "$sdkmanager" --licenses >/dev/null || true
           "$sdkmanager" "ndk;25.2.9519653" "ndk;28.2.13676358"
+          mkdir -p "$HOME/.gradle/init.d"
+          cp "$GITHUB_WORKSPACE/tool/gradle-kotlin-central-mirror.init.gradle" \
+            "$HOME/.gradle/init.d/genotv-kotlin-central-mirror.gradle"
           set +x
           store_password="$(openssl rand -hex 24)"
           key_password="$(openssl rand -hex 24)"

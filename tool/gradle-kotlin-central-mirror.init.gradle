@@ -1,0 +1,19 @@
+// Keep Kotlin's Central modules off the shared Maven Central egress bottleneck.
+def addKotlinCentralMirror = { repositories ->
+    repositories.maven {
+        name = 'GoogleMavenCentralKotlin'
+        url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+        content {
+            includeGroup('org.jetbrains.kotlin')
+        }
+    }
+}
+
+gradle.beforeSettings { settings ->
+    addKotlinCentralMirror(settings.pluginManagement.repositories)
+}
+
+gradle.beforeProject { project ->
+    addKotlinCentralMirror(project.buildscript.repositories)
+    addKotlinCentralMirror(project.repositories)
+}
