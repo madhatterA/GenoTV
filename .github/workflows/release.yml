@@ -713,7 +713,12 @@ jobs:
           BUILD_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
-          cd app
+          android_build_root=/tmp/genotv-android-build-root
+          test ! -e "$android_build_root" || { echo 'Android build root already exists' >&2; exit 1; }
+          mkdir -p "$android_build_root"
+          trap 'rm -rf "$android_build_root"' EXIT
+          cp -a "$GITHUB_WORKSPACE/app" "$GITHUB_WORKSPACE/packages" "$android_build_root/"
+          cd "$android_build_root/app"
           flutter pub get
           build_apk() {
             local platform="$1"
@@ -730,11 +735,11 @@ jobs:
             done
           }
           build_apk android-arm,android-arm64,android-x64
-          cp build/app/outputs/flutter-apk/app-release.apk ../GenoTV-v0.4-alpha-android-phone.apk
+          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/GenoTV-v0.4-alpha-android-phone.apk"
           build_apk android-arm64
-          cp build/app/outputs/flutter-apk/app-release.apk ../GenoTV-v0.4-alpha-android-tv-64.apk
+          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/GenoTV-v0.4-alpha-android-tv-64.apk"
           build_apk android-arm
-          cp build/app/outputs/flutter-apk/app-release.apk ../GenoTV-v0.4-alpha-android-tv-32.apk
+          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/GenoTV-v0.4-alpha-android-tv-32.apk"
       - name: Audit all Android packages before upload
         shell: bash
         run: |
