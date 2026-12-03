@@ -361,9 +361,9 @@ def verify_android_recipe_delta(platform: str, source_commit: str, producer_tree
         raise RuntimeError("target platform recipe inputs changed since the producer run")
 
 
-def _read_native_file(
-    archive: tarfile.TarFile, members: dict[str, tarfile.TarInfo], name: str
-) -> bytes:
+def _resolve_native_file_member(
+    members: dict[str, tarfile.TarInfo], name: str
+) -> tarfile.TarInfo:
     seen = set()
     for _ in range(len(members) + 1):
         name = posixpath.normpath(name)
@@ -391,11 +391,15 @@ def _read_native_file(
         member = members.get(name)
         if member is None or not member.isfile():
             raise RuntimeError("native artifact staged file is missing or not regular")
-        extracted = archive.extractfile(member)
-        if extracted is None:
-            raise RuntimeError("native artifact staged file could not be read")
-        return extracted.read()
+        return member
     raise RuntimeError("native artifact file link chain is invalid")
+
+
+def _read_native_member(archive: tarfile.TarFile, member: tarfile.TarInfo) -> bytes:
+    extracted = archive.extractfile(member)
+    if extracted is None:
+        raise RuntimeError("native artifact staged file could not be read")
+    return extracted.read()
 
 
 def verify_native(
@@ -462,8 +466,21 @@ def _verify_native(
         if not isinstance(files, dict) or not files:
             raise RuntimeError("native artifact file manifest is empty")
         archive_members = {member.name: member for member in archive.getmembers()}
-        for name, expected_hash in files.items():
-            if hashlib.sha256(_read_native_file(archive, archive_members, name)).hexdigest() != expected_hash:
+        file_checks = sorted(
+            [
+                (_resolve_native_file_member(archive_members, name), expected_hash)
+                for name, expected_hash in files.items()
+            ],
+            key=lambda check: check[0].offset_data,
+        )
+        member_hashes = {}
+        for member, expected_hash in file_checks:
+            member_key = id(member)
+            actual_hash = member_hashes.get(member_key)
+            if actual_hash is None:
+                actual_hash = hashlib.sha256(_read_native_member(archive, member)).hexdigest()
+                member_hashes[member_key] = actual_hash
+            if actual_hash != expected_hash:
                 raise RuntimeError("native artifact staged-file checksum mismatch")
 
 

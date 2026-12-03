@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import tarfile
 import tempfile
@@ -28,8 +29,6 @@ class NativeProvenanceTest(unittest.TestCase):
             "files": {"native/libexample.so": hashlib.sha256(self.payload).hexdigest()},
         }
         with tarfile.open(archive_path, "w:gz") as archive:
-            import io
-
             for name, data in (
                 ("MANIFEST.json", json.dumps(manifest).encode()),
                 ("native/libexample.so", self.payload),
@@ -41,6 +40,61 @@ class NativeProvenanceTest(unittest.TestCase):
             f"{hashlib.sha256(archive_path.read_bytes()).hexdigest()}  {archive_path.name}\n"
         )
         return archive_path
+
+    def test_hashes_files_by_resolved_archive_offset_and_reads_aliases_once(self):
+        archive_path = self.root / "ordered.tar.gz"
+        earlier = b"earlier payload"
+        later = b"later payload"
+        files = {
+            "native/later.bin": hashlib.sha256(later).hexdigest(),
+            "native/alias.bin": hashlib.sha256(earlier).hexdigest(),
+            "native/hardlink.bin": hashlib.sha256(earlier).hexdigest(),
+            "native/earlier.bin": hashlib.sha256(earlier).hexdigest(),
+        }
+        manifest = {
+            "platform": "android",
+            "label": "v0.4-alpha",
+            "source_commit": self.commit,
+            "recipe_tree_sha256": self.recipe,
+            "files": files,
+        }
+        with tarfile.open(archive_path, "w:gz") as archive:
+            for name, data in (
+                ("MANIFEST.json", json.dumps(manifest).encode()),
+                ("native/earlier.bin", earlier),
+                ("native/later.bin", later),
+            ):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+            symlink = tarfile.TarInfo("native/alias.bin")
+            symlink.type = tarfile.SYMTYPE
+            symlink.linkname = "earlier.bin"
+            archive.addfile(symlink)
+            hardlink = tarfile.TarInfo("native/hardlink.bin")
+            hardlink.type = tarfile.LNKTYPE
+            hardlink.linkname = "native/earlier.bin"
+            archive.addfile(hardlink)
+        Path(f"{archive_path}.sha256").write_text(
+            f"{hashlib.sha256(archive_path.read_bytes()).hexdigest()}  {archive_path.name}\n"
+        )
+
+        offsets = []
+        original_extractfile = tarfile.TarFile.extractfile
+
+        def record_file_offsets(archive, member, *args, **kwargs):
+            if isinstance(member, tarfile.TarInfo) and member.name.startswith("native/"):
+                offsets.append(member.offset_data)
+            return original_extractfile(archive, member, *args, **kwargs)
+
+        with (
+            patch.object(tarfile.TarFile, "extractfile", record_file_offsets),
+            patch("tool.audit_release_artifact.recipe_tree_sha256", return_value=self.recipe),
+        ):
+            verify_native(archive_path, "android", "v0.4-alpha", self.commit)
+
+        self.assertEqual(len(offsets), 2)
+        self.assertEqual(offsets, sorted(offsets))
 
     @patch("tool.audit_release_artifact.ensure_git_commit")
     @patch("tool.audit_release_artifact.recipe_tree_sha256")
