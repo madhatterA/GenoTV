@@ -676,14 +676,17 @@ jobs:
           cp "$GITHUB_WORKSPACE/tool/gradle-kotlin-central-mirror.init.gradle" \
             "$HOME/.gradle/init.d/genotv-kotlin-central-mirror.gradle"
           set +x
-          store_password="$(openssl rand -hex 24)"
-          key_password="$(openssl rand -hex 24)"
+          umask 077
+          signing_password="$(openssl rand -hex 24)"
+          signing_store="$RUNNER_TEMP/genotv-ci.p12"
           mkdir -p "$HOME/.genotv"
-          keytool -genkeypair -noprompt -keystore "$RUNNER_TEMP/genotv-ci.jks" \
-            -storepass "$store_password" -keypass "$key_password" -alias genotv-ci \
+          keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$signing_store" \
+            -storepass "$signing_password" -alias genotv-ci \
             -dname "CN=GenoTV CI Ephemeral, OU=CI, O=GenoTV, C=US" -keyalg RSA -keysize 2048 -validity 3650
+          keytool -certreq -storetype PKCS12 -keystore "$signing_store" \
+            -storepass "$signing_password" -keypass "$signing_password" -alias genotv-ci -file /dev/null
           printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=genotv-ci\nkeyPassword=%s\n' \
-            "$RUNNER_TEMP/genotv-ci.jks" "$store_password" "$key_password" > "$HOME/.genotv/key.properties"
+            "$signing_store" "$signing_password" "$signing_password" > "$HOME/.genotv/key.properties"
       - name: Build Android phone and TV packages
         shell: bash
         env:
