@@ -555,12 +555,14 @@ jobs:
               (cd app && flutter pub get --enforce-lockfile && flutter build ios --release --no-pub --no-codesign --build-name=0.4.0 --build-number="$BUILD_NUMBER")
               mkdir Payload
               cp -R app/build/ios/iphoneos/Runner.app Payload/
+              python3 "$output/tool/prepare_apple_release.py" Payload/Runner.app
               zip -qry "$output/GenoTV-v0.4-alpha-ios-unsigned.ipa" Payload
               PACKAGE=GenoTV-v0.4-alpha-ios-unsigned.ipa ;;
             tvos)
               (cd app && flutter-tvos pub get --enforce-lockfile && flutter-tvos build tvos --release --no-pub --no-codesign --build-name=0.4.0 --build-number="$BUILD_NUMBER")
               mkdir Payload
               cp -R app/build/tvos/Release-appletvos/Runner.app Payload/
+              python3 "$output/tool/prepare_apple_release.py" Payload/Runner.app
               zip -qry "$output/GenoTV-v0.4-alpha-tvos-unsigned.ipa" Payload
               PACKAGE=GenoTV-v0.4-alpha-tvos-unsigned.ipa ;;
             windows)
