@@ -23,6 +23,11 @@ DerivedData/
 # Repo-local
 __pycache__/
 
+# Generated build docs in this export checkout (keep local copies)
+/BUILD_MAP.md
+/BUILD_REQUIREMENTS.md
+/GITHUB_ACTIONS_FAILURES.md
+
 # Vendored external tool, has its own repo
 claudemem/
 

@@ -432,11 +432,19 @@ def _verify_native(
         manifest_commit = manifest.get("source_commit", "")
         if source_commit and manifest_commit != source_commit:
             raise RuntimeError("native artifact source commit does not match its producer run")
-        if not source_commit and (platform == "windows" or allow_android_recipe_delta) and re.fullmatch(
-            r"[0-9a-f]{40}", manifest_commit
-        ):
+        source_commit_from_manifest = not source_commit and (platform == "windows" or allow_android_recipe_delta)
+        if source_commit_from_manifest:
+            if not re.fullmatch(r"[0-9a-f]{40}", manifest_commit):
+                raise RuntimeError("native artifact source commit is invalid")
             source_commit = manifest_commit
         producer_tree = manifest.get("recipe_tree_sha256")
+        if source_commit_from_manifest:
+            ensure_git_commit(source_commit)
+            source_tree = recipe_tree_sha256(source_commit)
+            if producer_tree != source_tree and not (
+                platform == "windows" and producer_tree == legacy_windows_recipe_tree_sha256(source_commit)
+            ):
+                raise RuntimeError("producer recipe tree does not match its source commit")
         if producer_tree != recipe_tree_sha256():
             if not source_commit:
                 raise RuntimeError("native artifact recipe tree does not match this checkout")
@@ -659,7 +667,7 @@ def _reuse_native_from_run(
                 archive,
                 platform,
                 label,
-                source_commit,
+                "",  # The validated manifest retains the original recipe commit across reuploads.
                 allow_android_recipe_delta=True,
             )
         except RuntimeError as error:
