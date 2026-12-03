@@ -320,12 +320,22 @@ def audit_installer(installer: pathlib.Path, source: pathlib.Path) -> int:
             if not file.is_file():
                 continue
             relative = file.relative_to(installed)
-            if relative.parent == pathlib.Path(".") and re.fullmatch(r"unins[0-9]{3}\.(?:dat|exe)", file.name.lower()):
-                if file_findings(relative.as_posix(), file, markers):
-                    detail = file_finding_diagnostic(relative.as_posix(), file, markers)
+            source_file = source / relative
+            if (not source_file.exists() and relative.parent == pathlib.Path(".")
+                    and re.fullmatch(r"unins[0-9]{3}\.(?:dat|exe)", file.name.lower())):
+                generated_markers = markers
+                if file.suffix.lower() == ".dat":
+                    # Inno's host-specific log is written during this smoke install.
+                    # It is absent from staging and does not ship in the installer.
+                    log_id = b"Inno Setup Uninstall Log (b)"
+                    with file.open("rb") as stream:
+                        if stream.read(len(log_id)) != log_id:
+                            raise RuntimeError("Unexpected Windows uninstall log format")
+                    generated_markers = []
+                if file_findings(relative.as_posix(), file, generated_markers):
+                    detail = file_finding_diagnostic(relative.as_posix(), file, generated_markers)
                     raise RuntimeError(f"Windows uninstaller contains a private path or credential marker ({detail})")
                 continue
-            source_file = source / relative
             if not source_file.is_file() or sha256_file(file) != sha256_file(source_file):
                 raise RuntimeError("Windows installer payload differs from the audited build directory")
             if file_findings(relative.as_posix(), file, markers):

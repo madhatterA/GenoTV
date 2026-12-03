@@ -161,7 +161,9 @@ class WindowsInstallerAuditTest(unittest.TestCase):
                 (installed / "data/flutter_assets").mkdir(parents=True)
                 for name in files[:2]:
                     (installed / name).write_bytes((source / name).read_bytes())
-                (installed / "unins000.dat").write_bytes(str(installed).encode())
+                (installed / "unins000.dat").write_bytes(
+                    b"Inno Setup Uninstall Log (b)\x00C:\\Users\\fixture"
+                )
 
             with patch("tool.audit_release_artifact.subprocess.run", side_effect=simulate_install):
                 with self.assertRaisesRegex(RuntimeError, "every staged file"):
