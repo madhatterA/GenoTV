@@ -1,13 +1,14 @@
 import hashlib
 import io
 import json
+import subprocess
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tool.audit_release_artifact import verify_native
+from tool.audit_release_artifact import sensitive_findings, verify_native
 
 
 class NativeProvenanceTest(unittest.TestCase):
@@ -129,6 +130,59 @@ class NativeProvenanceTest(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "native artifact source commit is invalid"):
             verify_native(archive, "android", "v0.4-alpha", "", allow_android_recipe_delta=True)
+
+
+class PackageSecretAuditTest(unittest.TestCase):
+    def test_allows_only_exact_hash_bound_mbedtls_parser_marker(self):
+        name = "lib/arm64-v8a/libmpv.so"
+        data = b"\x7fELF\x00-----BEGIN RSA PRIVATE KEY-----\x00"
+        allowlist = {name: hashlib.sha256(data).hexdigest()}
+
+        with patch("tool.audit_release_artifact.KNOWN_MBEDTLS_MARKER_LIBS", allowlist):
+            self.assertEqual(
+                sensitive_findings(name, data, [], allow_android_mbedtls_marker=True),
+                0,
+            )
+            self.assertEqual(sensitive_findings(name, data, []), 1)
+            self.assertEqual(
+                sensitive_findings(
+                    "lib/arm64-v8a/other.so",
+                    data,
+                    [],
+                    allow_android_mbedtls_marker=True,
+                ),
+                1,
+            )
+
+    def test_rejects_changed_bytes_at_known_marker_path(self):
+        name = "lib/arm64-v8a/libmpv.so"
+        audited_bytes = b"\x7fELF\x00-----BEGIN RSA PRIVATE KEY-----\x00"
+        changed_bytes = audited_bytes + b"changed"
+        allowlist = {name: hashlib.sha256(audited_bytes).hexdigest()}
+
+        with patch("tool.audit_release_artifact.KNOWN_MBEDTLS_MARKER_LIBS", allowlist):
+            self.assertEqual(
+                sensitive_findings(name, changed_bytes, [], allow_android_mbedtls_marker=True),
+                1,
+            )
+
+    def test_rejects_software_generated_private_key_even_at_known_path(self):
+        name = "lib/arm64-v8a/libmpv.so"
+        audited_bytes = b"\x7fELF\x00-----BEGIN RSA PRIVATE KEY-----\x00"
+        allowlist = {name: hashlib.sha256(audited_bytes).hexdigest()}
+        pem = subprocess.check_output(
+            ["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"],
+            stderr=subprocess.DEVNULL,
+        )
+
+        with patch("tool.audit_release_artifact.KNOWN_MBEDTLS_MARKER_LIBS", allowlist):
+            self.assertEqual(
+                sensitive_findings(name, pem, [], allow_android_mbedtls_marker=True),
+                1,
+            )
+
+    def test_keeps_other_secret_markers_active(self):
+        self.assertEqual(sensitive_findings("assets/config.bin", b"Bearer abcdefghijklmnopqrstuvwxyz0123456789", []), 1)
 
 
 if __name__ == "__main__":

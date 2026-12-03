@@ -30,12 +30,19 @@ import plistlib
 
 
 PATH_MARKERS = (b"/Users/", b"/home/runner/", b"/_work/", b"C:\\Users\\")
+PEM_PRIVATE_KEY_MARKER = re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")
 SECRET_MARKERS = (
-    re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+    PEM_PRIVATE_KEY_MARKER,
     re.compile(rb"\bgh[pousr]_[A-Za-z0-9_]{30,}\b"),
     re.compile(rb"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(rb"(?i)bearer\s+[A-Za-z0-9._~+/-]{24,}"),
 )
+# These exact Android APK entries contain only Mbed TLS parser/writer marker literals.
+KNOWN_MBEDTLS_MARKER_LIBS = {
+    "lib/arm64-v8a/libmpv.so": "161e005d78af39ac929c4f49ab08478038fc566e81de51ddf21f2951055e6b7f",
+    "lib/armeabi-v7a/libmpv.so": "0f3f9ba2eab0baa4eba5d71561e329176e21e319d92a8c8236fca09b0782a86c",
+    "lib/x86_64/libmpv.so": "ca66e3986ec9fc00a7e0ad6bdd028c6affcbb6fb311f0ef3e2b12f73ce571140",
+}
 APP_IDS = {
     "android": "com.genotv.video_player",
     "ios": "com.genotv.videoplayer",
@@ -122,11 +129,27 @@ def check_apple(platform: str, payload: list[tuple[str, bytes]]) -> None:
         raise RuntimeError("Apple bundle identifier did not match exactly one GenoTV app bundle")
 
 
-def sensitive_findings(name: str, data: bytes, markers: list[bytes]) -> int:
-    return int(
-        any(marker in data or marker.decode(errors="ignore") in name for marker in markers)
-        or any(pattern.search(data) or pattern.search(name.encode()) for pattern in SECRET_MARKERS)
+def sensitive_findings(
+    name: str,
+    data: bytes,
+    markers: list[bytes],
+    *,
+    allow_android_mbedtls_marker: bool = False,
+) -> int:
+    if any(marker in data or marker.decode(errors="ignore") in name for marker in markers):
+        return 1
+    known_mbedtls_marker_lib = (
+        allow_android_mbedtls_marker
+        and name in KNOWN_MBEDTLS_MARKER_LIBS
+        and hashlib.sha256(data).hexdigest() == KNOWN_MBEDTLS_MARKER_LIBS[name]
     )
+    for pattern in SECRET_MARKERS:
+        if not (pattern.search(data) or pattern.search(name.encode())):
+            continue
+        if pattern is PEM_PRIVATE_KEY_MARKER and known_mbedtls_marker_lib:
+            continue
+        return 1
+    return 0
 
 
 def file_findings(name: str, path: pathlib.Path, markers: list[bytes]) -> int:
@@ -817,9 +840,12 @@ def main() -> int:
             markers.extend(marker.decode().encode("utf-16le") for marker in tuple(markers))
             for name, data in members(archive):
                 entries += 1
-                findings += any(marker in data for marker in markers)
-                findings += any(marker.decode(errors="ignore").encode() in name.encode() for marker in markers)
-                findings += any(pattern.search(data) is not None for pattern in SECRET_MARKERS)
+                findings += sensitive_findings(
+                    name,
+                    data,
+                    markers,
+                    allow_android_mbedtls_marker=app_platform == "android",
+                )
                 if app_platform in {"ios", "macos", "tvos"} and (
                     name.endswith("Runner.app/Info.plist")
                     or name.endswith("Runner.app/Contents/Info.plist")
