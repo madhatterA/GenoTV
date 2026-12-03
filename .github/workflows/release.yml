@@ -485,7 +485,7 @@ jobs:
           for dylib in packages/transport/macos/libs/libtransport_{lt,aria2}_shim.dylib \
                        packages/cast/macos/libs/libcast_remux.dylib; do
             test -s "$dylib"
-            lipo -verify_arch arm64 "$dylib"
+            lipo "$dylib" -verify_arch arm64
           done
       - name: Restore missing pinned Apple aria2 output
         if: matrix.target == 'ios' || matrix.target == 'tvos'
