@@ -10,10 +10,26 @@ def addKotlinCentralMirror = { repositories ->
 }
 
 gradle.beforeSettings { settings ->
-    addKotlinCentralMirror(settings.pluginManagement.repositories)
+    def isFlutterToolsBuild = settings.settingsDir.name == 'gradle' &&
+        settings.settingsDir.parentFile?.name == 'flutter_tools'
+    if (settings.gradle.parent == null || isFlutterToolsBuild) {
+        addKotlinCentralMirror(settings.pluginManagement.repositories)
+    }
+    if (isFlutterToolsBuild) {
+        // Adding a repository disables Gradle's implicit Plugin Portal.
+        settings.pluginManagement.repositories.gradlePluginPortal()
+    }
+    addKotlinCentralMirror(settings.dependencyResolutionManagement.repositories)
 }
 
-gradle.beforeProject { project ->
-    addKotlinCentralMirror(project.buildscript.repositories)
-    addKotlinCentralMirror(project.repositories)
+gradle.settingsEvaluated { settings ->
+    // Flutter's included Gradle build uses FAIL_ON_PROJECT_REPOS.
+    def projectRepositoriesAllowed =
+        settings.dependencyResolutionManagement.repositoriesMode.get().name() == 'PREFER_PROJECT'
+    settings.gradle.beforeProject { project ->
+        addKotlinCentralMirror(project.buildscript.repositories)
+        if (projectRepositoriesAllowed) {
+            addKotlinCentralMirror(project.repositories)
+        }
+    }
 }
