@@ -679,14 +679,15 @@ jobs:
           umask 077
           signing_password="$(openssl rand -hex 24)"
           signing_store="$RUNNER_TEMP/genotv-ci.p12"
-          mkdir -p "$HOME/.genotv"
+          signing_properties="$RUNNER_TEMP/genotv-ci-key.properties"
           keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$signing_store" \
             -storepass "$signing_password" -alias genotv-ci \
             -dname "CN=GenoTV CI Ephemeral, OU=CI, O=GenoTV, C=US" -keyalg RSA -keysize 2048 -validity 3650
           keytool -certreq -storetype PKCS12 -keystore "$signing_store" \
             -storepass "$signing_password" -keypass "$signing_password" -alias genotv-ci -file /dev/null
           printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=genotv-ci\nkeyPassword=%s\n' \
-            "$signing_store" "$signing_password" "$signing_password" > "$HOME/.genotv/key.properties"
+            "$signing_store" "$signing_password" "$signing_password" > "$signing_properties"
+          printf 'ORG_GRADLE_PROJECT_keyProps=%s\n' "$signing_properties" >> "$GITHUB_ENV"
       - name: Build Android phone and TV packages
         shell: bash
         env:
