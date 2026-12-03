@@ -435,7 +435,8 @@ jobs:
           retention-days: 90
 
   apps:
-    needs: [macos, apple-mobile, android, windows]
+    needs: [macos, apple-mobile, windows]
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -475,14 +476,17 @@ jobs:
           if [[ "${{ runner.os }}" == Windows ]]; then py=python; fi
           "$py" tool/audit_release_artifact.py --verify-native --allow-android-recipe-delta \
             --platform "${{ matrix.native }}" --label "$ARTIFACT_LABEL" "$archive"
-          tar -xzf "$archive" -C .
-          if [[ "${{ matrix.target }}" == macos ]]; then
-            # Keep restored outputs newer than this checkout so pod script phases
-            # reuse the audited native binaries rather than rebuilding them.
-            touch packages/transport/macos/libs/libtransport_lt_shim.dylib \
-              packages/transport/macos/libs/libtransport_aria2_shim.dylib \
-              packages/cast/macos/libs/libcast_remux.dylib
-          fi
+          bash tool/stage_release_app.sh "$archive"
+      - name: Check macOS app native inputs
+        if: matrix.target == 'macos'
+        shell: bash
+        run: |
+          cd "$GENOTV_BUILD_ROOT"
+          for dylib in packages/transport/macos/libs/libtransport_{lt,aria2}_shim.dylib \
+                       packages/cast/macos/libs/libcast_remux.dylib; do
+            test -s "$dylib"
+            lipo -verify_arch arm64 "$dylib"
+          done
       - name: Restore missing pinned Apple aria2 output
         if: matrix.target == 'ios' || matrix.target == 'tvos'
         shell: bash
@@ -491,7 +495,7 @@ jobs:
         run: |
           set -euo pipefail
           prefix="packages/transport/$TARGET/libs/libaria2"
-          if [[ -f "$prefix/libaria2.xcframework/Info.plist" ]]; then
+          if [[ -f "$GENOTV_BUILD_ROOT/$prefix/libaria2.xcframework/Info.plist" ]]; then
             exit 0
           fi
           # Legacy native archives omitted aria2 when its recipe used a
@@ -504,46 +508,22 @@ jobs:
           git -C "$aria2_source" fetch --depth 1 origin 9e7273583f83e881e3ec067b523ba88724088d2f
           test "$(git -C "$aria2_source" rev-parse FETCH_HEAD)" = 9e7273583f83e881e3ec067b523ba88724088d2f
           git -C "$aria2_source" checkout --detach FETCH_HEAD
-          ARIA2_SOURCE="$aria2_source" ARIA2_PREFIX="$GITHUB_WORKSPACE/$prefix" \
-            LIBARIA2_PLATFORM="$TARGET" bash packages/transport/tool/build_libaria2_ios.sh
-          test -f "$prefix/libaria2.xcframework/$TARGET-arm64/libaria2.a"
-          test -f "$prefix/libaria2.xcframework/$TARGET-arm64-simulator/libaria2.a"
+          ARIA2_SOURCE="$aria2_source" ARIA2_PREFIX="$GENOTV_BUILD_ROOT/$prefix" \
+            LIBARIA2_PLATFORM="$TARGET" bash "$GENOTV_BUILD_ROOT/packages/transport/tool/build_libaria2_ios.sh"
+          test -f "$GENOTV_BUILD_ROOT/$prefix/libaria2.xcframework/$TARGET-arm64/libaria2.a"
+          test -f "$GENOTV_BUILD_ROOT/$prefix/libaria2.xcframework/$TARGET-arm64-simulator/libaria2.a"
           python3 - <<'PY'
           import os
           import pathlib
           from tool.audit_release_artifact import environment_markers, file_findings
 
-          root = pathlib.Path('packages/transport') / os.environ['TARGET'] / 'libs/libaria2'
+          root = pathlib.Path(os.environ['GENOTV_BUILD_ROOT']) / 'packages/transport' / os.environ['TARGET'] / 'libs/libaria2'
           markers = environment_markers()
           findings = [p.relative_to(root).as_posix() for p in root.rglob('*')
                       if p.is_file() and file_findings(p.relative_to(root).as_posix(), p, markers)]
           if findings:
               raise SystemExit(f'Privacy scan failed for rebuilt aria2 files: {findings}')
           PY
-      - name: Install Android build tools
-        if: startsWith(matrix.target, 'android-')
-        shell: bash
-        run: |
-          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [[ ! -x "$sdkmanager" ]]; then
-            sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -mindepth 3 -maxdepth 3 -type f -name sdkmanager -print -quit)"
-          fi
-          test -n "$sdkmanager" && test -x "$sdkmanager" || { echo 'Android sdkmanager not found under ANDROID_HOME/cmdline-tools' >&2; exit 1; }
-          yes | "$sdkmanager" --licenses >/dev/null || true
-          "$sdkmanager" "ndk;25.2.9519653" "ndk;28.2.13676358"
-      - name: Create temporary Android signing key
-        if: startsWith(matrix.target, 'android-')
-        shell: bash
-        run: |
-          set +x
-          store_password="$(openssl rand -hex 24)"
-          key_password="$(openssl rand -hex 24)"
-          mkdir -p "$HOME/.genotv"
-          keytool -genkeypair -noprompt -keystore "$RUNNER_TEMP/genotv-ci.jks" \
-            -storepass "$store_password" -keypass "$key_password" -alias genotv-ci \
-            -dname "CN=GenoTV CI Ephemeral, OU=CI, O=GenoTV, C=US" -keyalg RSA -keysize 2048 -validity 3650
-          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=genotv-ci\nkeyPassword=%s\n' \
-            "$RUNNER_TEMP/genotv-ci.jks" "$store_password" "$key_password" > "$HOME/.genotv/key.properties"
       - name: Prepare tvOS Flutter tool
         if: matrix.target == 'tvos'
         shell: bash
@@ -560,49 +540,39 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
+          output="$PWD"
+          cd "$GENOTV_BUILD_ROOT"
           case "$TARGET" in
             macos)
-              flutter config --enable-macos-desktop
-              (cd app && flutter pub get && GENOTV_MACOS_NATIVE_ARCHIVE_VERIFIED=1 flutter build macos --release --build-name=0.4.0 --build-number="$BUILD_NUMBER")
+              flutter config --enable-macos-desktop --enable-macos-arm64-only
+              (cd app && flutter pub get --enforce-lockfile && GENOTV_MACOS_NATIVE_ARCHIVE_VERIFIED=1 flutter build macos --release --no-pub --build-name=0.4.0 --build-number="$BUILD_NUMBER")
               mkdir dmg-root
-              cp -R app/build/macos/Build/Products/Release/Runner.app dmg-root/
+              cp -R app/build/macos/Build/Products/Release/GenoTV.app dmg-root/
               ln -s /Applications dmg-root/Applications
-              hdiutil create -quiet -ov -fs HFS+ -format UDZO -volname GenoTV -srcfolder dmg-root GenoTV-v0.4-alpha-macos.dmg
+              hdiutil create -quiet -ov -fs HFS+ -format UDZO -volname GenoTV -srcfolder dmg-root "$output/GenoTV-v0.4-alpha-macos.dmg"
               PACKAGE=GenoTV-v0.4-alpha-macos.dmg ;;
             ios)
-              (cd app && flutter pub get && flutter build ios --release --no-codesign --build-name=0.4.0 --build-number="$BUILD_NUMBER")
+              (cd app && flutter pub get --enforce-lockfile && flutter build ios --release --no-pub --no-codesign --build-name=0.4.0 --build-number="$BUILD_NUMBER")
               mkdir Payload
               cp -R app/build/ios/iphoneos/Runner.app Payload/
-              zip -qry GenoTV-v0.4-alpha-ios-unsigned.ipa Payload
+              zip -qry "$output/GenoTV-v0.4-alpha-ios-unsigned.ipa" Payload
               PACKAGE=GenoTV-v0.4-alpha-ios-unsigned.ipa ;;
             tvos)
-              (cd app && flutter-tvos pub get && flutter-tvos build tvos --release --no-codesign --build-name=0.4.0 --build-number="$BUILD_NUMBER")
+              (cd app && flutter-tvos pub get --enforce-lockfile && flutter-tvos build tvos --release --no-pub --no-codesign --build-name=0.4.0 --build-number="$BUILD_NUMBER")
               mkdir Payload
               cp -R app/build/tvos/Release-appletvos/Runner.app Payload/
-              zip -qry GenoTV-v0.4-alpha-tvos-unsigned.ipa Payload
+              zip -qry "$output/GenoTV-v0.4-alpha-tvos-unsigned.ipa" Payload
               PACKAGE=GenoTV-v0.4-alpha-tvos-unsigned.ipa ;;
             windows)
-              (cd app && flutter pub get && flutter build windows --release --build-name=0.4.0 --build-number="$BUILD_NUMBER")
+              (cd app && flutter pub get --enforce-lockfile && flutter build windows --release --no-pub --build-name=0.4.0 --build-number="$BUILD_NUMBER")
               PACKAGE=GenoTV-v0.4-alpha-windows-setup.exe ;;
-            android-phone)
-              (cd app && flutter pub get && flutter build apk --release --target-platform android-arm,android-arm64,android-x64 --build-name=0.4.0-alpha --build-number="$BUILD_NUMBER")
-              cp app/build/app/outputs/flutter-apk/app-release.apk GenoTV-v0.4-alpha-android-phone.apk
-              PACKAGE=GenoTV-v0.4-alpha-android-phone.apk ;;
-            android-tv-64)
-              (cd app && flutter pub get && flutter build apk --release --target-platform android-arm64 --build-name=0.4.0-alpha --build-number="$BUILD_NUMBER")
-              cp app/build/app/outputs/flutter-apk/app-release.apk GenoTV-v0.4-alpha-android-tv-64.apk
-              PACKAGE=GenoTV-v0.4-alpha-android-tv-64.apk ;;
-            android-tv-32)
-              (cd app && flutter pub get && flutter build apk --release --target-platform android-arm --build-name=0.4.0-alpha --build-number="$BUILD_NUMBER")
-              cp app/build/app/outputs/flutter-apk/app-release.apk GenoTV-v0.4-alpha-android-tv-32.apk
-              PACKAGE=GenoTV-v0.4-alpha-android-tv-32.apk ;;
           esac
           echo "PACKAGE=$PACKAGE" >> "$GITHUB_ENV"
       - name: Build Windows installer
         if: matrix.target == 'windows'
         shell: pwsh
         run: |
-          $source = (Resolve-Path "app/build/windows/x64/runner/Release").Path
+          $source = (Resolve-Path "$env:GENOTV_BUILD_ROOT/app/build/windows/x64/runner/Release").Path
           $scriptPath = Join-Path $env:RUNNER_TEMP "GenoTV.iss"
           $iss = @"
           [Setup]
@@ -653,15 +623,16 @@ jobs:
       - name: Audit installed Windows installer
         if: matrix.target == 'windows'
         shell: pwsh
-        run: python tool/audit_release_artifact.py --platform windows-installer --source-directory app/build/windows/x64/runner/Release $env:PACKAGE
+        run: python tool/audit_release_artifact.py --platform windows-installer --source-directory "$env:GENOTV_BUILD_ROOT/app/build/windows/x64/runner/Release" $env:PACKAGE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: GenoTV-${{ inputs.version }}-${{ matrix.target }}
-          path: GenoTV-v0.4-alpha-*
+          path: ${{ env.PACKAGE }}
+          if-no-files-found: error
           retention-days: 30
 
   android-apps:
-    needs: [macos, apple-mobile, android, windows]
+    needs: android
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -687,7 +658,7 @@ jobs:
           archive=native-artifact/GenoTV-native-android.tar.gz
           python3 tool/audit_release_artifact.py --verify-native \
             --platform android --label "$ARTIFACT_LABEL" "$archive"
-          tar -xzf "$archive" -C "$GITHUB_WORKSPACE"
+          bash tool/stage_release_app.sh "$archive"
       - name: Install Android build tools and create temporary signing key
         shell: bash
         run: |
@@ -716,18 +687,13 @@ jobs:
           BUILD_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
-          android_build_root=/tmp/genotv-android-build-root
-          test ! -e "$android_build_root" || { echo 'Android build root already exists' >&2; exit 1; }
-          mkdir -p "$android_build_root"
-          trap 'rm -rf "$android_build_root"' EXIT
-          cp -a "$GITHUB_WORKSPACE/app" "$GITHUB_WORKSPACE/packages" "$android_build_root/"
-          cd "$android_build_root/app"
-          flutter pub get
+          cd "$GENOTV_BUILD_ROOT/app"
+          flutter pub get --enforce-lockfile
           build_apk() {
             local platform="$1"
             local attempt
             for attempt in 1 2 3 4 5; do
-              if flutter build apk --release --target-platform "$platform" --build-name=0.4.0-alpha --build-number="$BUILD_NUMBER"; then
+              if flutter build apk --release --no-pub --target-platform "$platform" --build-name=0.4.0-alpha --build-number="$BUILD_NUMBER"; then
                 return 0
               fi
               if (( attempt == 5 )); then
@@ -747,20 +713,24 @@ jobs:
         shell: bash
         run: |
           for apk in GenoTV-v0.4-alpha-android-{phone,tv-64,tv-32}.apk; do
-            python3 tool/audit_release_artifact.py --platform android "$apk"
+            suffix="${apk#GenoTV-v0.4-alpha-}"
+            python3 tool/audit_release_artifact.py --platform "${suffix%.apk}" "$apk"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: GenoTV-${{ inputs.version }}-android-phone
           path: GenoTV-v0.4-alpha-android-phone.apk
+          if-no-files-found: error
           retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: GenoTV-${{ inputs.version }}-android-tv-64
           path: GenoTV-v0.4-alpha-android-tv-64.apk
+          if-no-files-found: error
           retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: GenoTV-${{ inputs.version }}-android-tv-32
           path: GenoTV-v0.4-alpha-android-tv-32.apk
+          if-no-files-found: error
           retention-days: 30

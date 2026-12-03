@@ -5,13 +5,6 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-artifact="$root/macos/libs/libtransport_aria2_shim.dylib"
-if [[ "${GENOTV_MACOS_NATIVE_ARCHIVE_VERIFIED:-}" == 1 ]]; then
-  [[ "$(uname -m)" == arm64 ]] || { echo 'macOS native baseline requires arm64' >&2; exit 2; }
-  test -s "$artifact" || { echo 'verified macOS native archive is missing the aria2 shim' >&2; exit 1; }
-  echo 'Using verified macOS native aria2 shim'
-  exit 0
-fi
 source_dir=${ARIA2_SOURCE:-"$root/../../research/technical/downloading/aria2"}
 aria2_ref=${ARIA2_REF:-9e7273583f83}
 deployment_target=${MACOSX_DEPLOYMENT_TARGET:-12.0}
@@ -56,6 +49,7 @@ CC=/usr/bin/clang CXX=/usr/bin/clang++ ./configure \
   CFLAGS="$flags" CXXFLAGS="$flags" LDFLAGS="$flags"
 make -C src -j"$(sysctl -n hw.ncpu)" libaria2.la
 
+artifact="$root/macos/libs/libtransport_aria2_shim.dylib"
 mkdir -p "$root/macos/libs"
 /usr/bin/clang++ -dynamiclib -std=gnu++17 -x objective-c++ $flags \
   -I"$work/src/src/includes" -I"$root/ios/Classes" \

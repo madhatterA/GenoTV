@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tool.audit_release_artifact import (
+    check_android,
     file_finding_diagnostic,
     safe_package_entry_name,
     sensitive_categories,
@@ -138,7 +139,37 @@ class NativeProvenanceTest(unittest.TestCase):
             verify_native(archive, "android", "v0.4-alpha", "", allow_android_recipe_delta=True)
 
 
+class AndroidArchitectureTest(unittest.TestCase):
+    def test_rejects_phone_payload_in_tv_arm64_variant(self):
+        badging = (
+            "package: name='com.genotv.video_player'\n"
+            "native-code: 'armeabi-v7a' 'arm64-v8a' 'x86_64'\n"
+        )
+        with patch("tool.audit_release_artifact.locate_tool", side_effect=lambda name: name), patch(
+            "tool.audit_release_artifact.subprocess.check_output",
+            side_effect=(badging, "CN=GenoTV CI Ephemeral", badging),
+        ):
+            check_android(Path("phone.apk"), "android-phone")
+            with self.assertRaisesRegex(RuntimeError, "architecture set"):
+                check_android(Path("tv.apk"), "android-tv-64")
+
+
 class PackageSecretAuditTest(unittest.TestCase):
+    def test_native_mbedtls_strings_are_distinct_from_pem_material(self):
+        header = b"-----BEGIN PRIVATE KEY-----"
+        for name in (
+            "libmpv-2.dll",
+            "Payload/Runner.app/Frameworks/Mbedcrypto.framework/Mbedcrypto",
+            "GenoTV.app/Contents/Frameworks/Mbedcrypto.framework/Versions/A/Mbedcrypto",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(sensitive_categories(name, header + b"\n\x00", []), ())
+                self.assertEqual(
+                    sensitive_categories(name, header + b"\nQUJDREVGR0g=\n\x00", []), ("private-key",)
+                )
+        self.assertEqual(sensitive_categories("unrelated.dll", header + b"\x00", []), ("private-key",))
+
+
     def test_classifies_findings_without_returning_match_values(self):
         categories = sensitive_categories(
             "Payload/Runner.app/Frameworks/example.dylib",

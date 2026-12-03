@@ -31,6 +31,9 @@ import plistlib
 
 PATH_MARKERS = (b"/Users/", b"/home/runner/", b"/_work/", b"C:\\Users\\")
 PEM_PRIVATE_KEY_MARKER = re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")
+# Bundled Mbed TLS binaries use standalone, NUL-terminated PEM parser/writer strings.
+# A header followed by any key body is still a finding, regardless of the binary name.
+MBEDTLS_PEM_LITERAL_END = re.compile(rb"(?:\r?\n)?\x00")
 SECRET_MARKERS = (
     PEM_PRIVATE_KEY_MARKER,
     re.compile(rb"\bgh[pousr]_[A-Za-z0-9_]{30,}\b"),
@@ -93,12 +96,25 @@ def locate_tool(name: str) -> str:
     return str(matches[0])
 
 
-def check_android(path: pathlib.Path) -> None:
+ANDROID_ABIS = {
+    "android-phone": {"armeabi-v7a", "arm64-v8a", "x86_64"},
+    "android-tv-64": {"arm64-v8a"},
+    "android-tv-32": {"armeabi-v7a"},
+}
+
+
+def check_android(path: pathlib.Path, variant: str) -> None:
     aapt = locate_tool("aapt")
     badging = subprocess.check_output([aapt, "dump", "badging", str(path)], text=True, stderr=subprocess.DEVNULL)
     match = re.search(r"^package: name='([^']+)'", badging, re.MULTILINE)
     if not match or match.group(1) != APP_IDS["android"]:
         raise RuntimeError("Android package identifier did not match the GenoTV namespace")
+    expected_abis = ANDROID_ABIS.get(variant)
+    if expected_abis is not None:
+        native_code = re.search(r"^native-code:\s*(.*)$", badging, re.MULTILINE)
+        actual_abis = set(re.findall(r"'([^']+)'", native_code.group(1))) if native_code else set()
+        if actual_abis != expected_abis:
+            raise RuntimeError(f"Android package architecture set did not match {variant}")
     apksigner = locate_tool("apksigner")
     signing = subprocess.check_output([apksigner, "verify", "--print-certs", str(path)], text=True, stderr=subprocess.DEVNULL)
     if "CN=GenoTV CI Ephemeral" not in signing:
@@ -106,11 +122,11 @@ def check_android(path: pathlib.Path) -> None:
 
 
 def check_apple(platform: str, payload: list[tuple[str, bytes]]) -> None:
-    candidates = [
-        (name, data)
-        for name, data in payload
-        if name.endswith("Runner.app/Info.plist") or name.endswith("Runner.app/Contents/Info.plist")
-    ]
+    plist_names = (
+        ("GenoTV.app/Contents/Info.plist", "Runner.app/Contents/Info.plist")
+        if platform == "macos" else ("Runner.app/Info.plist",)
+    )
+    candidates = [(name, data) for name, data in payload if name.endswith(plist_names)]
     if not candidates:
         raise RuntimeError("Apple app Info.plist was not found in the package")
     expected = APP_IDS[platform]
@@ -160,8 +176,17 @@ def sensitive_categories(
     for pattern, category in zip(SECRET_MARKERS, secret_categories):
         if not (pattern.search(data) or pattern.search(name.encode())):
             continue
-        if pattern is PEM_PRIVATE_KEY_MARKER and known_mbedtls_marker_lib:
-            continue
+        if pattern is PEM_PRIVATE_KEY_MARKER and not pattern.search(name.encode()):
+            is_mbedtls_binary = name == "libmpv-2.dll" or name.endswith((
+                "/Mbedcrypto.framework/Mbedcrypto",
+                "/Mbedcrypto.framework/Versions/A/Mbedcrypto",
+            ))
+            if known_mbedtls_marker_lib or (
+                is_mbedtls_binary and all(
+                    MBEDTLS_PEM_LITERAL_END.match(data, marker.end()) for marker in pattern.finditer(data)
+                )
+            ):
+                continue
         categories.add(category)
     return tuple(sorted(categories))
 
@@ -242,8 +267,10 @@ def audit_dmg(path: pathlib.Path) -> tuple[int, list[tuple[str, bytes]], int]:
             stderr=subprocess.DEVNULL,
         )
         try:
-            if not (mount / "Runner.app").is_dir() or not (mount / "Applications").is_symlink():
-                raise RuntimeError("DMG must contain Runner.app and an Applications shortcut")
+            bundles = [mount / name for name in ("GenoTV.app", "Runner.app") if (mount / name).is_dir()]
+            shortcut = mount / "Applications"
+            if len(bundles) != 1 or not shortcut.is_symlink() or shortcut.readlink() != pathlib.Path("/Applications"):
+                raise RuntimeError("DMG must contain one GenoTV app bundle and an Applications shortcut")
             entries = 0
             findings = 0
             plists = []
@@ -252,8 +279,10 @@ def audit_dmg(path: pathlib.Path) -> tuple[int, list[tuple[str, bytes]], int]:
                     continue
                 name = file.relative_to(mount).as_posix()
                 entries += 1
-                findings += file_findings(name, file, markers)
-                if name.endswith("Runner.app/Info.plist") or name.endswith("Runner.app/Contents/Info.plist"):
+                if file_findings(name, file, markers):
+                    findings += 1
+                    print(file_finding_diagnostic(name, file, markers), file=sys.stderr)
+                if file == bundles[0] / "Contents/Info.plist":
                     plists.append((name, file.read_bytes()))
             dmg_findings = file_findings(path.name, path, markers)
             return entries, plists, findings + dmg_findings
@@ -885,13 +914,7 @@ def main() -> int:
             entries = 0
             findings = 0
             finding_entries = []
-            markers = list(PATH_MARKERS)
-            markers.extend(
-                value.encode()
-                for key in ("HOME", "GITHUB_WORKSPACE", "RUNNER_TEMP", "USERPROFILE")
-                if (value := os.environ.get(key))
-            )
-            markers.extend(marker.decode().encode("utf-16le") for marker in tuple(markers))
+            markers = environment_markers()
             for name, data in members(archive):
                 entries += 1
                 categories = sensitive_categories(
@@ -920,7 +943,7 @@ def main() -> int:
                 print(f"  additional_entries={len(finding_entries) - 50}", file=sys.stderr)
             raise RuntimeError(f"personal or absolute build path marker found in {findings} package entries")
         if app_platform == "android":
-            check_android(args.artifact)
+            check_android(args.artifact, args.platform)
         elif app_platform in {"ios", "macos", "tvos"}:
             check_apple(app_platform, apple_plists)
             if has_profile:
