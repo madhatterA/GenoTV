@@ -585,6 +585,7 @@ jobs:
           DefaultDirName={localappdata}\Programs\GenoTV
           DefaultGroupName=GenoTV
           DisableProgramGroupPage=yes
+          AllowNoIcons=yes
           PrivilegesRequired=lowest
           ArchitecturesAllowed=x64compatible
           ArchitecturesInstallIn64BitMode=x64
@@ -601,8 +602,8 @@ jobs:
           Source: "$source\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 
           [Icons]
-          Name: "{autoprograms}\GenoTV"; Filename: "{app}\video_player.exe"
-          Name: "{autodesktop}\GenoTV"; Filename: "{app}\video_player.exe"; Tasks: desktopicon
+          Name: "{autoprograms}\GenoTV"; Filename: "{app}\video_player.exe"; Check: not WizardNoIcons
+          Name: "{autodesktop}\GenoTV"; Filename: "{app}\video_player.exe"; Tasks: desktopicon; Check: not WizardNoIcons
 
           [Run]
           Filename: "{app}\video_player.exe"; Description: "Launch GenoTV"; Flags: postinstall nowait skipifsilent

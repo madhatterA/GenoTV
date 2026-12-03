@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tool.audit_release_artifact import (
+    audit_installer,
     check_android,
     file_finding_diagnostic,
     safe_package_entry_name,
@@ -137,6 +138,34 @@ class NativeProvenanceTest(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "native artifact source commit is invalid"):
             verify_native(archive, "android", "v0.4-alpha", "", allow_android_recipe_delta=True)
+
+
+class WindowsInstallerAuditTest(unittest.TestCase):
+    def test_isolates_install_paths_and_requires_complete_payload(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            installer = root / "setup.exe"
+            installer.write_bytes(b"MZ")
+            source = root / "release"
+            (source / "data/flutter_assets").mkdir(parents=True)
+            files = ("video_player.exe", "flutter_windows.dll", "data/flutter_assets/asset")
+            for name in files:
+                (source / name).write_bytes(name.encode())
+
+            def simulate_install(command, **kwargs):
+                installed = Path(next(arg[5:] for arg in command if arg.startswith("/DIR=")))
+                self.assertEqual(installed.parent.parent, source.parent.resolve())
+                self.assertEqual(Path(kwargs["env"]["TEMP"]), installed.parent)
+                self.assertEqual(kwargs["env"]["TEMP"], kwargs["env"]["TMP"])
+                self.assertIn("/NOICONS", command)
+                (installed / "data/flutter_assets").mkdir(parents=True)
+                for name in files[:2]:
+                    (installed / name).write_bytes((source / name).read_bytes())
+                (installed / "unins000.dat").write_bytes(str(installed).encode())
+
+            with patch("tool.audit_release_artifact.subprocess.run", side_effect=simulate_install):
+                with self.assertRaisesRegex(RuntimeError, "every staged file"):
+                    audit_installer(installer, source)
 
 
 class AndroidArchitectureTest(unittest.TestCase):

@@ -298,12 +298,16 @@ def audit_installer(installer: pathlib.Path, source: pathlib.Path) -> int:
     if file_findings(installer.name, installer, markers):
         detail = file_finding_diagnostic(installer.name, installer, markers)
         raise RuntimeError(f"Windows installer contains a private path or credential marker ({detail})")
-    with tempfile.TemporaryDirectory(prefix="genotv-installer-audit-") as temporary:
+    # Inno Setup records the audit installation's paths in its generated uninstaller log.
+    # Keep both the install and extraction directories outside the runner's user profile.
+    with tempfile.TemporaryDirectory(prefix="genotv-installer-audit-", dir=source.resolve().parent) as temporary:
         installed = pathlib.Path(temporary) / "installed"
         subprocess.run(
-            [str(installer.resolve()), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", f"/DIR={installed}"],
+            [str(installer.resolve()), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+             "/SP-", "/NOICONS", f"/DIR={installed}"],
             check=True,
             timeout=300,
+            env={**os.environ, "TEMP": temporary, "TMP": temporary},
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -311,12 +315,12 @@ def audit_installer(installer: pathlib.Path, source: pathlib.Path) -> int:
             raise RuntimeError("Windows installer did not install the app executable and Flutter runtime")
         if not (installed / "data" / "flutter_assets").is_dir():
             raise RuntimeError("Windows installer did not install Flutter assets")
-        count = 0
+        audited = set()
         for file in installed.rglob("*"):
             if not file.is_file():
                 continue
             relative = file.relative_to(installed)
-            if file.name.lower().startswith("unins"):
+            if relative.parent == pathlib.Path(".") and re.fullmatch(r"unins[0-9]{3}\.(?:dat|exe)", file.name.lower()):
                 if file_findings(relative.as_posix(), file, markers):
                     detail = file_finding_diagnostic(relative.as_posix(), file, markers)
                     raise RuntimeError(f"Windows uninstaller contains a private path or credential marker ({detail})")
@@ -327,10 +331,11 @@ def audit_installer(installer: pathlib.Path, source: pathlib.Path) -> int:
             if file_findings(relative.as_posix(), file, markers):
                 detail = file_finding_diagnostic(relative.as_posix(), file, markers)
                 raise RuntimeError(f"Installed Windows payload contains a private path or credential marker ({detail})")
-            count += 1
-    if count == 0:
-        raise RuntimeError("Windows installer payload is empty")
-    return count
+            audited.add(relative)
+        expected = {file.relative_to(source) for file in source.rglob("*") if file.is_file()}
+        if audited != expected:
+            raise RuntimeError("Windows installer did not install every staged file")
+    return len(audited)
 
 
 def _redact_git_text(text: str) -> str:
