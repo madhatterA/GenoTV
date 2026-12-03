@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tool.audit_release_artifact import (
+    file_finding_diagnostic,
     safe_package_entry_name,
     sensitive_categories,
     sensitive_findings,
@@ -147,6 +148,24 @@ class PackageSecretAuditTest(unittest.TestCase):
 
         self.assertEqual(categories, ("build-path",))
         self.assertNotIn("private-builder", repr(categories))
+
+    def test_file_diagnostic_reports_redacted_category_and_safe_relative_name(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "video_player.exe"
+            path.write_bytes(b"prefix /Users/private-builder/work/GenoTV suffix")
+
+            detail = file_finding_diagnostic(
+                "data/flutter_assets/AssetManifest.bin",
+                path,
+                [b"/Users/private-builder/work/GenoTV"],
+            )
+
+        self.assertEqual(
+            detail,
+            "entry=data/flutter_assets/AssetManifest.bin categories=build-path",
+        )
+        self.assertNotIn("private-builder", detail)
+        self.assertNotIn("/Users/", detail)
 
     def test_safe_entry_names_keep_nested_relative_paths_and_reject_untrusted_paths(self):
         markers = [b"/Users/private-builder"]

@@ -195,6 +195,24 @@ def file_findings(name: str, path: pathlib.Path, markers: list[bytes]) -> int:
     return sensitive_findings(name, carry, markers)
 
 
+def file_finding_categories(name: str, path: pathlib.Path, markers: list[bytes]) -> tuple[str, ...]:
+    categories = set(sensitive_categories(name, b"", markers))
+    carry = b""
+    with path.open("rb") as stream:
+        while chunk := stream.read(4 * 1024 * 1024):
+            data = carry + chunk
+            categories.update(sensitive_categories(name, data, markers))
+            carry = data[-1024:]
+    categories.update(sensitive_categories(name, carry, markers))
+    return tuple(sorted(categories))
+
+
+def file_finding_diagnostic(name: str, path: pathlib.Path, markers: list[bytes]) -> str:
+    safe_name = safe_package_entry_name(name, markers)
+    categories = file_finding_categories(name, path, markers)
+    return f"entry={safe_name} categories={','.join(categories)}"
+
+
 def sha256_file(path: pathlib.Path) -> bytes:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").digest()
@@ -249,7 +267,8 @@ def audit_installer(installer: pathlib.Path, source: pathlib.Path) -> int:
             raise RuntimeError("Windows installer is not a PE executable")
     markers = environment_markers()
     if file_findings(installer.name, installer, markers):
-        raise RuntimeError("Windows installer contains a private path or credential marker")
+        detail = file_finding_diagnostic(installer.name, installer, markers)
+        raise RuntimeError(f"Windows installer contains a private path or credential marker ({detail})")
     with tempfile.TemporaryDirectory(prefix="genotv-installer-audit-") as temporary:
         installed = pathlib.Path(temporary) / "installed"
         subprocess.run(
@@ -270,13 +289,15 @@ def audit_installer(installer: pathlib.Path, source: pathlib.Path) -> int:
             relative = file.relative_to(installed)
             if file.name.lower().startswith("unins"):
                 if file_findings(relative.as_posix(), file, markers):
-                    raise RuntimeError("Windows uninstaller contains a private path or credential marker")
+                    detail = file_finding_diagnostic(relative.as_posix(), file, markers)
+                    raise RuntimeError(f"Windows uninstaller contains a private path or credential marker ({detail})")
                 continue
             source_file = source / relative
             if not source_file.is_file() or sha256_file(file) != sha256_file(source_file):
                 raise RuntimeError("Windows installer payload differs from the audited build directory")
             if file_findings(relative.as_posix(), file, markers):
-                raise RuntimeError("Installed Windows payload contains a private path or credential marker")
+                detail = file_finding_diagnostic(relative.as_posix(), file, markers)
+                raise RuntimeError(f"Installed Windows payload contains a private path or credential marker ({detail})")
             count += 1
     if count == 0:
         raise RuntimeError("Windows installer payload is empty")
