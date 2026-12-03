@@ -563,7 +563,7 @@ jobs:
           case "$TARGET" in
             macos)
               flutter config --enable-macos-desktop
-              (cd app && flutter pub get && flutter build macos --release --build-name=0.4.0 --build-number="$BUILD_NUMBER")
+              (cd app && flutter pub get && GENOTV_MACOS_NATIVE_ARCHIVE_VERIFIED=1 flutter build macos --release --build-name=0.4.0 --build-number="$BUILD_NUMBER")
               mkdir dmg-root
               cp -R app/build/macos/Build/Products/Release/Runner.app dmg-root/
               ln -s /Applications dmg-root/Applications
