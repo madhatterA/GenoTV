@@ -698,9 +698,10 @@ jobs:
           flutter pub get --enforce-lockfile
           build_apk() {
             local platform="$1"
+            shift
             local attempt
             for attempt in 1 2 3 4 5; do
-              if flutter build apk --release --no-pub --target-platform "$platform" --build-name=0.4.0-alpha --build-number="$BUILD_NUMBER"; then
+              if flutter build apk --release --no-pub --target-platform "$platform" --build-name=0.4.0-alpha --build-number="$BUILD_NUMBER" "$@"; then
                 return 0
               fi
               if (( attempt == 5 )); then
@@ -712,10 +713,10 @@ jobs:
           }
           build_apk android-arm,android-arm64,android-x64
           cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/GenoTV-v0.4-alpha-android-phone.apk"
-          build_apk android-arm64
-          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/GenoTV-v0.4-alpha-android-tv-64.apk"
-          build_apk android-arm
-          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/GenoTV-v0.4-alpha-android-tv-32.apk"
+          build_apk android-arm64 --split-per-abi
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$GITHUB_WORKSPACE/GenoTV-v0.4-alpha-android-tv-64.apk"
+          build_apk android-arm --split-per-abi
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "$GITHUB_WORKSPACE/GenoTV-v0.4-alpha-android-tv-32.apk"
       - name: Audit all Android packages before upload
         shell: bash
         run: |
