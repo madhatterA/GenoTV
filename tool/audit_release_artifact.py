@@ -136,20 +136,52 @@ def sensitive_findings(
     *,
     allow_android_mbedtls_marker: bool = False,
 ) -> int:
+    return int(bool(sensitive_categories(
+        name, data, markers, allow_android_mbedtls_marker=allow_android_mbedtls_marker
+    )))
+
+
+def sensitive_categories(
+    name: str,
+    data: bytes,
+    markers: list[bytes],
+    *,
+    allow_android_mbedtls_marker: bool = False,
+) -> tuple[str, ...]:
+    categories = set()
     if any(marker in data or marker.decode(errors="ignore") in name for marker in markers):
-        return 1
+        categories.add("build-path")
     known_mbedtls_marker_lib = (
         allow_android_mbedtls_marker
         and name in KNOWN_MBEDTLS_MARKER_LIBS
         and hashlib.sha256(data).hexdigest() == KNOWN_MBEDTLS_MARKER_LIBS[name]
     )
-    for pattern in SECRET_MARKERS:
+    secret_categories = ("private-key", "github-token", "aws-access-key", "bearer-token")
+    for pattern, category in zip(SECRET_MARKERS, secret_categories):
         if not (pattern.search(data) or pattern.search(name.encode())):
             continue
         if pattern is PEM_PRIVATE_KEY_MARKER and known_mbedtls_marker_lib:
             continue
-        return 1
-    return 0
+        categories.add(category)
+    return tuple(sorted(categories))
+
+
+def safe_package_entry_name(name: str, markers: list[bytes]) -> str:
+    """Return only a short relative archive path, never a matched path value."""
+    if any(marker.decode(errors="ignore") in name for marker in markers):
+        return "[redacted-entry]"
+    parts = []
+    for nested in name.replace("\\", "/").split("!"):
+        if nested.startswith("/") or re.match(r"^[A-Za-z]:", nested):
+            return "[unsafe-entry]"
+        segments = nested.split("/")
+        if any(segment in {"..", "."} for segment in segments):
+            return "[unsafe-entry]"
+        clean = [re.sub(r"[^A-Za-z0-9._-]", "_", segment)[:96] for segment in segments if segment]
+        if not clean:
+            return "[unsafe-entry]"
+        parts.append("/".join(clean))
+    return "!".join(parts)[:320]
 
 
 def file_findings(name: str, path: pathlib.Path, markers: list[bytes]) -> int:
@@ -831,6 +863,7 @@ def main() -> int:
             has_profile = False
             entries = 0
             findings = 0
+            finding_entries = []
             markers = list(PATH_MARKERS)
             markers.extend(
                 value.encode()
@@ -840,12 +873,15 @@ def main() -> int:
             markers.extend(marker.decode().encode("utf-16le") for marker in tuple(markers))
             for name, data in members(archive):
                 entries += 1
-                findings += sensitive_findings(
+                categories = sensitive_categories(
                     name,
                     data,
                     markers,
                     allow_android_mbedtls_marker=app_platform == "android",
                 )
+                findings += bool(categories)
+                if categories:
+                    finding_entries.append((name, categories))
                 if app_platform in {"ios", "macos", "tvos"} and (
                     name.endswith("Runner.app/Info.plist")
                     or name.endswith("Runner.app/Contents/Info.plist")
@@ -855,6 +891,12 @@ def main() -> int:
         if not entries:
             raise RuntimeError("package is empty")
         if findings:
+            print("Package audit findings (redacted):", file=sys.stderr)
+            for name, categories in finding_entries[:50]:
+                entry = safe_package_entry_name(name, markers)
+                print(f"  entry={entry} markers={','.join(categories)}", file=sys.stderr)
+            if len(finding_entries) > 50:
+                print(f"  additional_entries={len(finding_entries) - 50}", file=sys.stderr)
             raise RuntimeError(f"personal or absolute build path marker found in {findings} package entries")
         if app_platform == "android":
             check_android(args.artifact)

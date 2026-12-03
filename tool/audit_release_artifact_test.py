@@ -8,7 +8,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tool.audit_release_artifact import sensitive_findings, verify_native
+from tool.audit_release_artifact import (
+    safe_package_entry_name,
+    sensitive_categories,
+    sensitive_findings,
+    verify_native,
+)
 
 
 class NativeProvenanceTest(unittest.TestCase):
@@ -133,6 +138,30 @@ class NativeProvenanceTest(unittest.TestCase):
 
 
 class PackageSecretAuditTest(unittest.TestCase):
+    def test_classifies_findings_without_returning_match_values(self):
+        categories = sensitive_categories(
+            "Payload/Runner.app/Frameworks/example.dylib",
+            b"binary /Users/private-builder/work/GenoTV",
+            [b"/Users/private-builder/work/GenoTV"],
+        )
+
+        self.assertEqual(categories, ("build-path",))
+        self.assertNotIn("private-builder", repr(categories))
+
+    def test_safe_entry_names_keep_nested_relative_paths_and_reject_untrusted_paths(self):
+        markers = [b"/Users/private-builder"]
+
+        self.assertEqual(
+            safe_package_entry_name("Payload/Runner.app!Frameworks/libsample.dylib", markers),
+            "Payload/Runner.app!Frameworks/libsample.dylib",
+        )
+        self.assertEqual(
+            safe_package_entry_name("Payload/Runner.app!/Users/private-builder/lib.dylib", markers),
+            "[redacted-entry]",
+        )
+        self.assertEqual(safe_package_entry_name("Payload/../private.txt", markers), "[unsafe-entry]")
+        self.assertEqual(safe_package_entry_name("/Users/private-builder/private.txt", markers), "[redacted-entry]")
+
     def test_allows_only_exact_hash_bound_mbedtls_parser_marker(self):
         name = "lib/arm64-v8a/libmpv.so"
         data = b"\x7fELF\x00-----BEGIN RSA PRIVATE KEY-----\x00"
