@@ -8,11 +8,11 @@
 
 ## Why GenoTV?
 
-Iranian streaming services have different catalogs and strengths, but many only offer a website or an app for a few devices. Viewers end up juggling apps, and independent developers keep rebuilding the same player and device support. GenoTV brings multiple services into one open-source app so the community can work on those problems together.
+Iranian streaming services have different catalogs and strengths, but many only offer a website or an app for a few devices. Viewers end up juggling apps, and independent developers keep rebuilding the same player and device support. GenoTV gives viewers a shared search and playback interface for Iranian media providers.
 
 ## Watch with GenoTV
 
-Browse and search for movies and series in an English or Persian interface, then choose an available source. Free sources include **CCloud**, **Torrentio**, and **public torrents**. To watch through **MovieJavan**, **DigiMoviez**, or **30nama**, select your provider and sign in with your existing account. An active subscription may be required. The available titles and streams depend on the source. You can also play direct links and magnets, stream torrents while they download, and cast to compatible devices.
+Browse and search for movies and series in English or Persian. Choose an available Iranian media provider and sign in with your existing account if required. Titles, streams, and subscription requirements depend on the provider. You can also play direct links and magnets, stream torrents while they download, and cast to compatible devices.
 
 ![Fullscreen demo browsing Home, Movies, TV Shows, and Genres, with a movie and a series opened along the way](.github/readme/genotv-browsing.gif)
 
@@ -25,9 +25,11 @@ Browse and search for movies and series in an English or Persian interface, then
 
 ## Content policy and lawful use
 
-**GenoTV does not host copyrighted movies, TV episodes, or other third-party video streams, and it will never operate a hosting service for them.** GenoTV is a streaming client for watching videos you’re entitled to access from official providers. The provider supplies the stream and controls access through its own terms, accounts, and subscriptions.
+GenoTV is a search and playback client for Iranian media providers. Each provider controls its catalog, media hosting, and access terms. A search result does not grant permission to watch, download, or share a work. Use only sources you are authorized to access.
 
-GenoTV is not intended for piracy or copyright infringement. A title appearing in search or a source being technically playable does not grant permission to watch, download, or share it. Before using GenoTV, check the laws in your jurisdiction and your provider’s terms. Use official sources and stream, download, or share video only when you have the rights or permission to do so.
+**GenoTV and GenoMeta do not host third-party movies, TV episodes, or provider video streams and will never host them.** For DMCA takedown requests about a video hosted by a third party, contact the provider hosting that video directly. For concerns about material in this repository or a specific GenoTV search result, contact the GenoTV maintainers.
+
+Movie and series descriptions and other title metadata are served by the separately hosted GenoMeta Title API. The metadata database includes data from TMDB and other credited sources. The populated database is separate from the source repositories.
 
 ## For streaming providers
 
@@ -83,17 +85,19 @@ GenoTV is licensed under the [GNU General Public License v3.0](LICENSE). You can
 
 <h3>چرا گنو تیوی؟</h3>
 
-<p>سرویس‌های پخش ایرانی هر کدام مجموعه و ویژگی‌های خودشان را دارند، اما خیلی از آن‌ها فقط وب‌سایت دارند یا برنامه‌شان روی چند دستگاه محدود اجرا می‌شود. کاربران مجبورند بین چند برنامه جابه‌جا شوند و توسعه‌دهندگان مستقل بارها پخش‌کننده و امکانات مشابهی می‌سازند. گنو تیوی چند سرویس را در یک برنامهٔ متن‌باز کنار هم می‌آورد تا همه بتوانند برای بهتر کردن تجربهٔ تماشا روی یک پروژه کار کنند.</p>
+<p>سرویس‌های پخش ایرانی هر کدام مجموعه و ویژگی‌های خودشان را دارند، اما خیلی از آن‌ها فقط وب‌سایت دارند یا برنامه‌شان روی چند دستگاه محدود اجرا می‌شود. کاربران مجبورند بین چند برنامه جابه‌جا شوند و توسعه‌دهندگان مستقل بارها پخش‌کننده و امکانات مشابهی می‌سازند. گنو تیوی رابطی برای جست‌وجو و پخش از طریق ارائه‌دهندگان ایرانی محتوا فراهم می‌کند.</p>
 
 <h3>تماشا با گنو تیوی</h3>
 
-<p>در رابط فارسی یا انگلیسی دنبال فیلم و سریال بگردید و یکی از منابع موجود را برای پخش انتخاب کنید. <strong>CCloud، Torrentio و تورنت‌های عمومی</strong> از منابع رایگان‌اند. برای استفاده از <strong>مووی‌جوان، دیجی‌موویز و سی‌نما</strong>، سرویس موردنظر را انتخاب کنید و با حساب فعلی‌تان وارد شوید. ممکن است به اشتراک فعال نیاز داشته باشید. فیلم‌ها، سریال‌ها و گزینه‌های پخش به منبع انتخابی بستگی دارند. می‌توانید لینک مستقیم یا مگنت را هم باز کنید، تورنت را هم‌زمان با دانلود تماشا کنید و تصویر را به دستگاه‌های سازگار بفرستید.</p>
+<p>در رابط فارسی یا انگلیسی فیلم و سریال جست‌وجو کنید، یکی از ارائه‌دهندگان ایرانی محتوا را انتخاب کنید و در صورت نیاز با حساب فعلی‌تان وارد شوید. عناوین، گزینه‌های پخش و نیاز به اشتراک به ارائه‌دهنده بستگی دارند. می‌توانید لینک مستقیم یا مگنت را هم باز کنید، تورنت را هم‌زمان با دانلود تماشا کنید و تصویر را به دستگاه‌های سازگار بفرستید.</p>
 
 <h3>سیاست محتوا و استفادهٔ قانونی</h3>
 
-<p><strong>گنو تیوی هیچ فیلم، قسمت سریال یا جریان ویدیویی متعلق به دیگران و تحت حمایت حق نشر را میزبانی نمی‌کند و هرگز سرویس میزبانی برای این محتوا راه‌اندازی نخواهد کرد.</strong> گنو تیوی برنامه‌ای برای تماشای ویدیوهایی است که حق دسترسی به آن‌ها را از طریق سرویس‌های رسمی دارید. پخش از طرف خود سرویس ارائه می‌شود و شرایط استفاده، حساب کاربری و اشتراک را همان سرویس تعیین می‌کند.</p>
+<p>گنو تیوی برنامه‌ای برای جست‌وجو و پخش از طریق ارائه‌دهندگان ایرانی محتوا است. هر ارائه‌دهنده فهرست آثار، میزبانی و شرایط دسترسی خودش را مدیریت می‌کند. نمایش یک عنوان در نتایج جست‌وجو مجوز تماشا، دانلود یا انتشار آن نیست. فقط از منابعی استفاده کنید که اجازهٔ دسترسی به آن‌ها را دارید.</p>
 
-<p>گنو تیوی برای تماشای غیرمجاز یا نقض حق نشر ساخته نشده است. پیدا شدن یک عنوان در جست‌وجو یا امکان پخش یک منبع به شما اجازهٔ تماشا، دانلود یا انتشار آن را نمی‌دهد. پیش از استفاده، قوانین محل زندگی‌تان و شرایط استفادهٔ سرویس را بررسی کنید. از منابع رسمی استفاده کنید و فقط زمانی ویدیو را پخش، دانلود یا منتشر کنید که حق یا اجازهٔ انجام آن را دارید.</p>
+<p><strong>گنو تیوی و GenoMeta فیلم‌ها، قسمت‌های سریال و جریان‌های ویدیویی متعلق به ارائه‌دهندگان دیگر را میزبانی نمی‌کنند و هرگز این کار را نخواهند کرد.</strong> برای درخواست حذف تحت DMCA دربارهٔ ویدیویی که شخص ثالث میزبانی می‌کند، مستقیماً با ارائه‌دهندهٔ میزبان تماس بگیرید. اگر نگرانی شما مربوط به محتوای همین مخزن یا یکی از نتایج جست‌وجوی گنو تیوی است، با گردانندگان گنو تیوی تماس بگیرید.</p>
+
+<p>توضیحات فیلم‌ها و سریال‌ها و سایر فرادادهٔ عناوین از طریق سرویس GenoMeta ارائه می‌شوند که جداگانه میزبانی می‌شود. پایگاه دادهٔ فراداده شامل داده‌های TMDB و دیگر منابع ذکرشده است و نسخهٔ حاوی داده جدا از مخازن کد منبع نگهداری می‌شود.</p>
 
 <h3>برای سرویس‌های پخش</h3>
 
