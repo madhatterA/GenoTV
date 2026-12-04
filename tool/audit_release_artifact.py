@@ -67,6 +67,13 @@ ANDROID_ONLY_RECIPE_CHANGES = frozenset(
     }
 )
 ANDROID_DELTA_REUSABLE_PLATFORMS = frozenset({"macos", "ios", "tvos", "windows"})
+# These files are inside recipe directories, but no build consumes them.
+RECIPE_BUILD_GUIDES = frozenset(
+    {
+        "packages/cast/tool/FFMPEG_BUILD.md",
+        "packages/transport/tool/LT_BUILD.md",
+    }
+)
 
 
 def members(archive: zipfile.ZipFile, prefix: str = "", depth: int = 0) -> Iterator[tuple[str, bytes]]:
@@ -458,9 +465,10 @@ def ensure_git_commit(revision: str) -> None:
         _run_git(["fetch", "--no-tags", "--depth=1", "origin", revision])
 
 
-def verify_android_recipe_delta(platform: str, source_commit: str, producer_tree: str) -> None:
-    if platform not in ANDROID_DELTA_REUSABLE_PLATFORMS:
-        raise RuntimeError("platform is not eligible for Android-only recipe compatibility")
+def verify_compatible_recipe_delta(platform: str, source_commit: str, producer_tree: str) -> None:
+    excluded = RECIPE_BUILD_GUIDES
+    if platform in ANDROID_DELTA_REUSABLE_PLATFORMS:
+        excluded |= ANDROID_ONLY_RECIPE_CHANGES
     ensure_git_commit(source_commit)
     source_tree = recipe_tree_sha256(source_commit)
     if producer_tree != source_tree and not (
@@ -473,11 +481,9 @@ def verify_android_recipe_delta(platform: str, source_commit: str, producer_tree
     changed = _git_output(
         ["diff", "--name-only", "--no-renames", source_commit, current_commit, "--", *RECIPE_PATHS]
     ).splitlines()
-    if not changed or not set(changed).issubset(ANDROID_ONLY_RECIPE_CHANGES):
-        raise RuntimeError("recipe changes exceed the verified Android-only allowlist")
-    if recipe_tree_sha256(source_commit, ANDROID_ONLY_RECIPE_CHANGES) != recipe_tree_sha256(
-        excluded=ANDROID_ONLY_RECIPE_CHANGES
-    ):
+    if not changed or not set(changed).issubset(excluded):
+        raise RuntimeError("recipe changes exceed the verified path allowlist")
+    if recipe_tree_sha256(source_commit, excluded) != recipe_tree_sha256(excluded=excluded):
         raise RuntimeError("target platform recipe inputs changed since the producer run")
 
 
@@ -581,7 +587,7 @@ def _verify_native(
                 ):
                     raise RuntimeError("native artifact recipe tree does not match this checkout")
             else:
-                verify_android_recipe_delta(platform, source_commit, producer_tree)
+                verify_compatible_recipe_delta(platform, source_commit, producer_tree)
         files = manifest.get("files")
         if not isinstance(files, dict) or not files:
             raise RuntimeError("native artifact file manifest is empty")

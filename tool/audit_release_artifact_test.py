@@ -127,6 +127,27 @@ class NativeProvenanceTest(unittest.TestCase):
 
         ensure_commit.assert_called_once_with(self.commit)
 
+    @patch("tool.audit_release_artifact._git_output")
+    @patch("tool.audit_release_artifact.ensure_git_commit")
+    @patch("tool.audit_release_artifact.recipe_tree_sha256")
+    def test_legacy_recipe_reuse_after_only_build_guide_edits(self, recipe_tree, ensure_commit, git_output):
+        changed_docs = "packages/cast/tool/FFMPEG_BUILD.md\npackages/transport/tool/LT_BUILD.md"
+        git_output.side_effect = ["e" * 40, changed_docs]
+        recipe_tree.side_effect = [self.recipe, "c" * 64, self.recipe, "c" * 64, self.recipe, self.recipe]
+
+        verify_native(self.archive(self.commit), "android", "v0.4-alpha", "", allow_android_recipe_delta=True)
+
+    @patch("tool.audit_release_artifact._git_output")
+    @patch("tool.audit_release_artifact.ensure_git_commit")
+    @patch("tool.audit_release_artifact.recipe_tree_sha256")
+    def test_android_reuse_still_rejects_native_recipe_edits(self, recipe_tree, ensure_commit, git_output):
+        changed_files = "packages/cast/tool/FFMPEG_BUILD.md\npackages/playback/tool/build_libmpv_android.sh"
+        git_output.side_effect = ["e" * 40, changed_files]
+        recipe_tree.side_effect = [self.recipe, "c" * 64, self.recipe, "c" * 64]
+
+        with self.assertRaisesRegex(RuntimeError, "recipe changes exceed"):
+            verify_native(self.archive(self.commit), "android", "v0.4-alpha", "", allow_android_recipe_delta=True)
+
     def test_rejects_manifest_source_that_differs_from_producer_run(self):
         archive = self.archive(self.commit)
 

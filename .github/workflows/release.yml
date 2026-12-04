@@ -668,7 +668,7 @@ jobs:
           ARTIFACT_LABEL: ${{ inputs.version }}
         run: |
           archive=native-artifact/GenoTV-native-android.tar.gz
-          python3 tool/audit_release_artifact.py --verify-native \
+          python3 tool/audit_release_artifact.py --verify-native --allow-android-recipe-delta \
             --platform android --label "$ARTIFACT_LABEL" "$archive"
           bash tool/stage_release_app.sh "$archive"
       - name: Install Android build tools and create temporary signing key
