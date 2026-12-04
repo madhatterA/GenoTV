@@ -725,6 +725,39 @@ def _extract_native_artifact(
     return directory / archive_name
 
 
+def relabel_native_archive(path: pathlib.Path, label: str) -> None:
+    """Relabel a verified copy without changing its native payload or provenance."""
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", label):
+        raise RuntimeError("native artifact replacement label is invalid")
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", delete=False) as handle:
+        temporary = pathlib.Path(handle.name)
+    try:
+        manifest_seen = False
+        with tarfile.open(path, "r:gz") as source, tarfile.open(temporary, "w:gz") as destination:
+            for member in source:
+                payload = source.extractfile(member) if member.isreg() else None
+                if member.name == "MANIFEST.json":
+                    if manifest_seen or payload is None:
+                        raise RuntimeError("native artifact manifest is invalid")
+                    manifest = json.load(payload)
+                    manifest["label"] = label
+                    encoded = (json.dumps(manifest, indent=2) + "\n").encode()
+                    member.size = len(encoded)
+                    destination.addfile(member, io.BytesIO(encoded))
+                    manifest_seen = True
+                else:
+                    if member.isreg() and payload is None:
+                        raise RuntimeError("native artifact member cannot be read")
+                    destination.addfile(member, payload)
+        if not manifest_seen:
+            raise RuntimeError("native artifact manifest is missing")
+        temporary.replace(path)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        pathlib.Path(str(path) + ".sha256").write_text(f"{digest}  {path.name}\n")
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _reuse_native_from_run(
     run_id: str,
     platform: str,
@@ -733,6 +766,7 @@ def _reuse_native_from_run(
     repository: str,
     token: str,
     temporary: pathlib.Path,
+    relabel: str,
 ) -> str | None:
     try:
         api = "https://api.github.com/repos/" + repository
@@ -815,6 +849,18 @@ def _reuse_native_from_run(
             )
         except RuntimeError as error:
             return f"native artifact validation: {error}"
+        if relabel and relabel != label:
+            try:
+                relabel_native_archive(archive, relabel)
+                verify_native(
+                    archive,
+                    platform,
+                    relabel,
+                    "",
+                    allow_android_recipe_delta=True,
+                )
+            except RuntimeError as error:
+                return f"native artifact relabel validation: {error}"
         shutil.copy2(archive, pathlib.Path.cwd() / archive.name)
         shutil.copy2(pathlib.Path(str(archive) + ".sha256"), pathlib.Path.cwd() / f"{archive.name}.sha256")
         print(f"Reused {platform} native artifact (run={run_id}, job=success, artifact=verified).")
@@ -836,6 +882,7 @@ def reuse_native(
     branch: str,
     repository: str,
     require_reuse: bool = False,
+    relabel: str = "",
 ) -> bool:
     def unavailable(reason: str) -> bool:
         write_hit(False)
@@ -854,6 +901,8 @@ def reuse_native(
         return unavailable("input: repository invalid")
     if not re.fullmatch(r"[A-Za-z0-9._-]+", label):
         return unavailable("input: artifact label invalid")
+    if relabel and not re.fullmatch(r"[A-Za-z0-9._-]+", relabel):
+        return unavailable("input: replacement artifact label invalid")
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
         return unavailable("authentication: token missing; workflow requires actions:read")
@@ -861,7 +910,7 @@ def reuse_native(
     failures = []
     for candidate in run_ids:
         failure = _reuse_native_from_run(
-            candidate, platform, label, branch, repository, token, temporary
+            candidate, platform, label, branch, repository, token, temporary, relabel
         )
         if failure is None:
             write_hit(True)
@@ -880,6 +929,7 @@ def main() -> int:
     parser.add_argument("--verify-native", action="store_true")
     parser.add_argument("--reuse-native", action="store_true")
     parser.add_argument("--label", default="")
+    parser.add_argument("--relabel", default="")
     parser.add_argument("--source-commit", default="")
     parser.add_argument("--source-directory", type=pathlib.Path)
     parser.add_argument("--native-run-id", default="")
@@ -897,6 +947,7 @@ def main() -> int:
             os.environ.get("GITHUB_REF_NAME", ""),
             os.environ.get("GITHUB_REPOSITORY", ""),
             args.require_reuse,
+            relabel=args.relabel,
         ) else 1
     if not args.artifact:
         parser.error("artifact path is required")

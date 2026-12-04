@@ -15,6 +15,7 @@ from tool.audit_release_artifact import (
     safe_package_entry_name,
     sensitive_categories,
     sensitive_findings,
+    relabel_native_archive,
     verify_native,
 )
 
@@ -147,6 +148,25 @@ class NativeProvenanceTest(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "recipe changes exceed"):
             verify_native(self.archive(self.commit), "android", "v0.4-alpha", "", allow_android_recipe_delta=True)
+
+    def test_relabel_preserves_payload_and_original_provenance(self):
+        archive = self.archive(self.commit)
+
+        relabel_native_archive(archive, "v0.4.1-alpha")
+
+        with tarfile.open(archive, "r:gz") as packaged:
+            manifest = json.load(packaged.extractfile("MANIFEST.json"))
+            self.assertEqual(manifest["label"], "v0.4.1-alpha")
+            self.assertEqual(manifest["source_commit"], self.commit)
+            self.assertEqual(manifest["recipe_tree_sha256"], self.recipe)
+            self.assertEqual(packaged.extractfile("native/libexample.so").read(), self.payload)
+        checksum = Path(f"{archive}.sha256").read_text().split()[0]
+        self.assertEqual(checksum, hashlib.sha256(archive.read_bytes()).hexdigest())
+        with (
+            patch("tool.audit_release_artifact.ensure_git_commit"),
+            patch("tool.audit_release_artifact.recipe_tree_sha256", return_value=self.recipe),
+        ):
+            verify_native(archive, "android", "v0.4.1-alpha", "", allow_android_recipe_delta=True)
 
     def test_rejects_manifest_source_that_differs_from_producer_run(self):
         archive = self.archive(self.commit)
