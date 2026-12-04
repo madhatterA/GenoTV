@@ -435,7 +435,7 @@ jobs:
           retention-days: 90
 
   apps:
-    needs: [macos, apple-mobile, windows]
+    needs: [macos, apple-mobile]
     if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
@@ -450,12 +450,9 @@ jobs:
           - target: tvos
             runner: macos-26
             native: tvos
-          - target: windows
-            runner: windows-2025
-            native: windows
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
-    steps:
+    steps: &package-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
@@ -634,6 +631,18 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  windows-app:
+    needs: windows
+    strategy:
+      matrix:
+        include:
+          - target: windows
+            runner: windows-2025
+            native: windows
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps: *package-steps
+
   android-apps:
     needs: android
     runs-on: ubuntu-24.04
@@ -673,8 +682,8 @@ jobs:
           yes | "$sdkmanager" --licenses >/dev/null || true
           "$sdkmanager" "ndk;25.2.9519653" "ndk;28.2.13676358"
           mkdir -p "$HOME/.gradle/init.d"
-          cp "$GITHUB_WORKSPACE/tool/gradle-kotlin-central-mirror.init.gradle" \
-            "$HOME/.gradle/init.d/genotv-kotlin-central-mirror.gradle"
+          cp "$GITHUB_WORKSPACE/tool/gradle-central-mirror.init.gradle" \
+            "$HOME/.gradle/init.d/genotv-central-mirror.gradle"
           set +x
           umask 077
           signing_password="$(openssl rand -hex 24)"

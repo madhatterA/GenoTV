@@ -1,11 +1,8 @@
-// Keep Kotlin's Central modules off the shared Maven Central egress bottleneck.
-def addKotlinCentralMirror = { repositories ->
+// Prefer Google's Maven Central replica on hosted runners with shared egress.
+def addCentralMirror = { repositories ->
     repositories.maven {
-        name = 'GoogleMavenCentralKotlin'
+        name = 'GoogleMavenCentralMirror'
         url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
-        content {
-            includeGroup('org.jetbrains.kotlin')
-        }
     }
 }
 
@@ -13,13 +10,13 @@ gradle.beforeSettings { settings ->
     def isFlutterToolsBuild = settings.settingsDir.name == 'gradle' &&
         settings.settingsDir.parentFile?.name == 'flutter_tools'
     if (settings.gradle.parent == null || isFlutterToolsBuild) {
-        addKotlinCentralMirror(settings.pluginManagement.repositories)
+        addCentralMirror(settings.pluginManagement.repositories)
     }
     if (isFlutterToolsBuild) {
         // Adding a repository disables Gradle's implicit Plugin Portal.
         settings.pluginManagement.repositories.gradlePluginPortal()
     }
-    addKotlinCentralMirror(settings.dependencyResolutionManagement.repositories)
+    addCentralMirror(settings.dependencyResolutionManagement.repositories)
 }
 
 gradle.settingsEvaluated { settings ->
@@ -27,9 +24,9 @@ gradle.settingsEvaluated { settings ->
     def projectRepositoriesAllowed =
         settings.dependencyResolutionManagement.repositoriesMode.get().name() == 'PREFER_PROJECT'
     settings.gradle.beforeProject { project ->
-        addKotlinCentralMirror(project.buildscript.repositories)
+        addCentralMirror(project.buildscript.repositories)
         if (projectRepositoriesAllowed) {
-            addKotlinCentralMirror(project.repositories)
+            addCentralMirror(project.repositories)
         }
     }
 }
