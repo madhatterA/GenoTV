@@ -69,6 +69,7 @@ For a release build, follow the matching workflow job. Apple TV uses the [Flutte
 - [ ] Linux support
 - [ ] Samsung TV support through Tizen
 - [ ] More streaming providers
+- [ ] Complete casting support
 - [ ] Lightweight version for older devices
 
 Issues and pull requests are welcome, including device compatibility reports, provider integrations, and improvements to Persian translations.
@@ -138,6 +139,7 @@ flutter run -d &lt;device-id&gt;</code></pre>
 <li>پشتیبانی از لینوکس</li>
 <li>پشتیبانی از تلویزیون‌های سامسونگ با Tizen</li>
 <li>افزودن سرویس‌های پخش بیشتر</li>
+<li>تکمیل قابلیت پخش روی دستگاه‌های دیگر</li>
 <li>نسخهٔ سبک برای دستگاه‌های قدیمی‌تر</li>
 </ul>
 
