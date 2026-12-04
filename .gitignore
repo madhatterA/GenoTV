@@ -24,7 +24,7 @@ DerivedData/
 # Repo-local
 __pycache__/
 
-# Generated build docs in this export checkout (keep local copies)
+# Private build guides belong in the development workspace
 /BUILD_MAP.md
 /BUILD_REQUIREMENTS.md
 /GITHUB_ACTIONS_FAILURES.md

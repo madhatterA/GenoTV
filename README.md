@@ -41,9 +41,9 @@ Open **Releases** on the repository’s GitHub page. Once a build is published f
 
 | Device | How to install |
 | --- | --- |
-| Windows | Extract `GenoTV-windows.zip` and run GenoTV from the extracted folder. |
-| macOS | Extract `GenoTV-macos.zip` and move **GenoTV.app** to **Applications**. |
-| Android and Android TV | Open `GenoTV-android.apk` on your device. On Android TV, transfer the APK to the TV first. Android may ask you to allow installation from the app you opened it with. |
+| Windows | Run the setup EXE, or extract the ZIP if the release provides a portable build. |
+| macOS | Open the DMG or extract the ZIP, then move **GenoTV.app** to **Applications**. |
+| Android and Android TV | Choose the APK for your device. If the release offers separate TV builds, choose the 64-bit or 32-bit APK for your TV. Android may ask you to allow installation from the app you opened it with. |
 | iPhone, iPad and Apple TV | The iOS and tvOS workflow produces unsigned IPAs. They need to be signed before installation on a device. |
 
 ## Build from source
@@ -51,11 +51,11 @@ Open **Releases** on the repository’s GitHub page. Once a build is published f
 1. Clone this repository and install the [Flutter SDK](https://docs.flutter.dev/install). Use the version pinned in the [release workflow](.github/workflows/release.yml).
 2. Set up your target’s toolchain. Use Xcode and CocoaPods for Apple builds, the Android SDK and JDK 17 for Android, or Visual Studio with **Desktop development with C++** for Windows. Run `flutter doctor` to check your setup.
 3. Prepare any missing native libraries using the matching job in the [release workflow](.github/workflows/release.yml). It lists the tools and build steps for the playback, downloading, torrent, and casting libraries.
-4. From the repository root, run:
+4. Install the Dart and Flutter dependencies from [`app/pubspec.yaml`](app/pubspec.yaml). The app lockfile pins the resolved versions. From the repository root, run:
 
    ```bash
    cd app
-   flutter pub get
+   flutter pub get --enforce-lockfile
    flutter devices
    flutter run -d <device-id>
    ```
@@ -106,9 +106,9 @@ GenoTV is licensed under the [GNU General Public License v3.0](LICENSE). You can
 <p>در صفحهٔ گیت‌هاب پروژه بخش <bdi>Releases</bdi> را باز کنید. پس از انتشار نسخهٔ مناسب دستگاهتان، فایل آن را از قسمت <bdi>Assets</bdi> بگیرید.</p>
 
 <ul>
-<li><strong>ویندوز:</strong> فایل <code dir="ltr">GenoTV-windows.zip</code> را از حالت فشرده خارج کنید و گنو تیوی را از همان پوشه اجرا کنید.</li>
-<li><strong>مک:</strong> فایل <code dir="ltr">GenoTV-macos.zip</code> را از حالت فشرده خارج کنید و <bdi>GenoTV.app</bdi> را به پوشهٔ <bdi>Applications</bdi> ببرید.</li>
-<li><strong>اندروید و اندروید تی‌وی:</strong> فایل <code dir="ltr">GenoTV-android.apk</code> را روی دستگاه باز و نصب کنید. برای اندروید تی‌وی ابتدا فایل را به تلویزیون منتقل کنید. ممکن است اندروید برای برنامه‌ای که فایل را با آن باز می‌کنید اجازهٔ نصب بخواهد.</li>
+<li><strong>ویندوز:</strong> فایل نصب EXE را اجرا کنید. اگر نسخهٔ قابل حمل ارائه شده، فایل ZIP را از حالت فشرده خارج کنید.</li>
+<li><strong>مک:</strong> فایل DMG را باز کنید یا فایل ZIP را از حالت فشرده خارج کنید، سپس <bdi>GenoTV.app</bdi> را به پوشهٔ <bdi>Applications</bdi> ببرید.</li>
+<li><strong>اندروید و اندروید تی‌وی:</strong> فایل APK مناسب دستگاهتان را انتخاب کنید. اگر نسخه‌های جداگانه برای تلویزیون وجود دارد، فایل ۶۴ یا ۳۲ بیتی متناسب با تلویزیونتان را بگیرید. ممکن است اندروید برای برنامه‌ای که فایل را با آن باز می‌کنید اجازهٔ نصب بخواهد.</li>
 <li><strong>آیفون، آیپد و اپل تی‌وی:</strong> فرایند ساخت نسخه‌های iOS و tvOS فایل‌های IPA بدون امضا تولید می‌کند. این فایل‌ها برای نصب روی دستگاه باید امضا شوند.</li>
 </ul>
 
@@ -118,11 +118,11 @@ GenoTV is licensed under the [GNU General Public License v3.0](LICENSE). You can
 <li>مخزن را کلون کنید و <a href="https://docs.flutter.dev/install">Flutter</a> را با نسخه‌ای که در <a href=".github/workflows/release.yml">گردش‌کار انتشار</a> مشخص شده، نصب کنید.</li>
 <li>ابزارهای سیستم‌عامل مقصد را آماده کنید. برای اپل به Xcode و CocoaPods، برای اندروید به Android SDK و JDK 17 و برای ویندوز به Visual Studio با ابزارهای ساخت دسکتاپ C++ نیاز دارید. با <code>flutter doctor</code> وضعیت ابزارها را بررسی کنید.</li>
 <li>اگر کتابخانه‌های بومی پخش، دانلود، تورنت یا ارسال تصویر به تلویزیون آماده نیستند، طبق مراحل سیستم‌عامل مقصد در گردش‌کار انتشار آن‌ها را بسازید.</li>
-<li>از ریشهٔ مخزن این دستورها را اجرا کنید:</li>
+<li>وابستگی‌های Dart و Flutter در <a href="app/pubspec.yaml"><code>app/pubspec.yaml</code></a> تعریف شده‌اند و نسخه‌های دقیق در فایل قفل برنامه ثبت می‌شوند. از ریشهٔ مخزن این دستورها را اجرا کنید:</li>
 </ol>
 
 <pre dir="ltr"><code>cd app
-flutter pub get
+flutter pub get --enforce-lockfile
 flutter devices
 flutter run -d &lt;device-id&gt;</code></pre>
 
