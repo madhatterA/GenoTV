@@ -173,6 +173,7 @@ class ProviderHttp {
         uri,
         headers: headers,
         allowNotFound: allowNotFound,
+        redactLastPathSegment: redactLastPathSegment,
         body: body,
         setCookies: setCookies,
       );
@@ -202,10 +203,13 @@ class ProviderHttp {
         throw ContentSourceFailure.invalidResponse(error);
       }
     } on ContentSourceFailure catch (error) {
+      final status = RegExp(r'\bHTTP (\d{3})\b')
+          .firstMatch(error.message)
+          ?.group(1);
       _logRequest(
         method,
         uri,
-        'failed ${error.code}',
+        'failed ${error.code}${status == null ? '' : ' HTTP $status'}',
         clock.elapsedMilliseconds,
         redactLastPathSegment: redactLastPathSegment,
       );
@@ -218,6 +222,7 @@ class ProviderHttp {
     Uri uri, {
     required Map<String, String> headers,
     bool allowNotFound = false,
+    bool redactLastPathSegment = false,
     String? body,
     List<String>? setCookies,
   }) async {
@@ -244,8 +249,57 @@ class ProviderHttp {
           uri,
           'failed ${error.code}',
           clock.elapsedMilliseconds,
+          redactLastPathSegment: redactLastPathSegment,
         );
       }
+    }
+  }
+
+  /// Sends one request and returns its response without following redirects.
+  ///
+  /// Credential flows must use this method so every redirect can be validated
+  /// by the provider before another request is made. The POST body is never
+  /// replayed automatically.
+  Future<ProviderHttpResponse> sendWithoutRedirects(
+    String method,
+    Uri uri, {
+    Map<String, String> headers = const {},
+    List<int>? body,
+    int maxBodyBytes = 4 * 1024 * 1024,
+  }) async {
+    try {
+      // Credential/session traffic goes directly to its validated destination.
+      // It must not be relayed through a backup proxy or have redirects hidden.
+      final request = await _client.openUrl(method, uri);
+      request.followRedirects = false;
+      request.headers.set('User-Agent', 'Mozilla/5.0');
+      for (final entry in headers.entries) {
+        request.headers.set(entry.key, entry.value);
+      }
+      if (body != null) request.add(body);
+      final response = await request.close();
+      final bytes = <int>[];
+      await for (final chunk in response.timeout(_bodyTimeout)) {
+        if (bytes.length + chunk.length > maxBodyBytes) {
+          throw const ContentSourceFailure.invalidResponse();
+        }
+        bytes.addAll(chunk);
+      }
+      return ProviderHttpResponse(
+        statusCode: response.statusCode,
+        location: response.headers.value(HttpHeaders.locationHeader),
+        contentType: response.headers.contentType?.mimeType,
+        setCookies: List<String>.unmodifiable(
+          response.headers[HttpHeaders.setCookieHeader] ?? const [],
+        ),
+        body: Uint8List.fromList(bytes),
+      );
+    } on ContentSourceFailure {
+      rethrow;
+    } on Object catch (error) {
+      _client.close();
+      _client = _newClient();
+      throw ContentSourceFailure.network(error);
     }
   }
 
@@ -270,7 +324,9 @@ class ProviderHttp {
         return null;
       }
       if (response.statusCode == 401 || response.statusCode == 403) {
-        throw const ContentSourceFailure.authRequired();
+        throw ContentSourceFailure.authRequired(
+          'The provider rejected the request (HTTP ${response.statusCode}).',
+        );
       }
       if (response.statusCode == 404) {
         throw const ContentSourceFailure.notFound();
@@ -299,4 +355,21 @@ class ProviderHttp {
   }
 
   void close() => _client.close(force: true);
+}
+
+/// Response metadata needed by provider-owned, manually validated redirects.
+class ProviderHttpResponse {
+  const ProviderHttpResponse({
+    required this.statusCode,
+    required this.body,
+    this.location,
+    this.contentType,
+    this.setCookies = const [],
+  });
+
+  final int statusCode;
+  final String? location;
+  final String? contentType;
+  final List<String> setCookies;
+  final Uint8List body;
 }
