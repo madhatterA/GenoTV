@@ -3002,6 +3002,12 @@ abstract class AppStrings {
   /// **'Sign in'**
   String get providers_signIn;
 
+  /// No description provided for @providers_changeApiKey.
+  ///
+  /// In en, this message translates to:
+  /// **'Change API Key'**
+  String get providers_changeApiKey;
+
   /// No description provided for @providers_login.
   ///
   /// In en, this message translates to:
@@ -3043,6 +3049,18 @@ abstract class AppStrings {
   /// In en, this message translates to:
   /// **'Password'**
   String get providers_password;
+
+  /// No description provided for @providers_captcha.
+  ///
+  /// In en, this message translates to:
+  /// **'CAPTCHA'**
+  String get providers_captcha;
+
+  /// No description provided for @providers_refreshCaptcha.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh CAPTCHA'**
+  String get providers_refreshCaptcha;
 
   /// No description provided for @providers_signingIn.
   ///

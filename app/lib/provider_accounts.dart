@@ -74,6 +74,7 @@ Widget providersPage({
   required ThirtyNamaProvider thirtyNama,
   required DigiMoviezProvider digiMoviez,
   required MovieJavanAccount movieJavan,
+  required Film2MediaAccount film2media,
   required SubtitleAccounts subtitles,
   required CCloudProvider cCloud,
   required CCloudProvider cCloudTitles,
@@ -82,7 +83,16 @@ Widget providersPage({
   Future<void>? restored,
 }) => ProvidersScreen(
   buyAsQr: Platform.operatingSystem == 'tvos',
-  onDomain: (id, raw) => saveDomain(() => domains.setProvider(id, raw)),
+  onDomain: (id, raw) => saveDomain(() async {
+    if (id == 'film2media') {
+      final origin = raw == null || raw.trim().isEmpty
+          ? null
+          : Film2MediaAccount.validateOrigin(Uri.parse(raw)).toString();
+      await domains.setProvider(id, origin);
+    } else {
+      await domains.setProvider(id, raw);
+    }
+  }),
   load: () async {
     await restored;
     return <UiProviderAccount>[
@@ -117,10 +127,17 @@ Widget providersPage({
       UiProviderAccount(
         id: 'digimoviez',
         name: 'DigiMoviez',
-        login: UiProviderLogin.qr,
+        login: UiProviderLogin.credentials,
         buyUrl: providerBuyUrls['digimoviez'],
         loggedIn: await digiMoviez.signedIn,
         domain: _domainOf(domains, 'digimoviez', 'https://digimoviez.com'),
+      ),
+      UiProviderAccount(
+        id: 'film2media',
+        name: 'Film2Media',
+        login: UiProviderLogin.captcha,
+        loggedIn: await film2media.signedIn,
+        domain: _domainOf(domains, 'film2media', 'https://www.honaryab.top'),
       ),
       UiProviderAccount(
         id: 'moviejavan',
@@ -164,6 +181,26 @@ Widget providersPage({
         ),
     ];
   },
+  onStartCaptcha: (id) async {
+    try {
+      return (await film2media.beginLogin()).image;
+    } on ContentSourceFailure catch (error) {
+      logger.warn('$id CAPTCHA setup failed: ${error.code}: ${error.message}');
+      rethrow;
+    } on Object catch (error) {
+      logger.warn('$id CAPTCHA setup failed: ${error.runtimeType}');
+      rethrow;
+    }
+  },
+  onSubmitCaptcha: (id, user, password, captcha) async {
+    final error = await film2media.signIn(
+      username: user,
+      password: password,
+      captcha: captcha,
+    );
+    if (error != null) logger.warn('$id sign-in rejected: $error');
+    return error;
+  },
   onCredentials: (id, user, password) async {
     try {
       if (id == SubtitleAccounts.openSubtitles) {
@@ -177,6 +214,8 @@ Widget providersPage({
         await subtitles.saveKey(id, user);
       } else if (id == 'moviejavan') {
         await movieJavan.signIn(user, password);
+      } else if (id == 'digimoviez') {
+        await digiMoviez.signIn(user, password);
       }
       return null;
     } on ContentSourceFailure catch (error) {
@@ -185,23 +224,12 @@ Widget providersPage({
     }
   },
   onStartQr: (id) async {
-    if (id == 'digimoviez') {
-      final login = await digiMoviez.startQrLogin();
-      return UiQrLogin(
-        code: login.code,
-        url: login.url,
-        expiresIn: const Duration(minutes: 2),
-        pollEvery: const Duration(seconds: 2),
-      );
-    }
     final login = await thirtyNama.startQrLogin();
     return UiQrLogin(code: login.code, url: login.url);
   },
   onPollQr: (id, login) async {
     try {
-      final done = await (id == 'digimoviez'
-          ? digiMoviez.pollQrLogin(login.code)
-          : thirtyNama.pollQrLogin(login.code));
+      final done = await thirtyNama.pollQrLogin(login.code);
       // Never the code or the token: only whether the sign-in went through.
       logger.debug('$id QR poll: success=$done');
       return done;
@@ -211,6 +239,7 @@ Widget providersPage({
     }
   },
   onLogout: (id) => switch (id) {
+    'film2media' => film2media.signOut(),
     'thirtynama' => thirtyNama.signOut(),
     'moviejavan' => movieJavan.signOut(),
     SubtitleAccounts.ccloud => () async {

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:contracts/contracts.dart';
@@ -25,6 +26,19 @@ class RangeProbeResult {
 
 /// How long one probe attempt may wait for an answer; a second attempt follows once, then the open fails.
 const int _defaultAnswerSeconds = 8;
+
+/// An upstream can apply Range to an HTML landing page or denial document.
+/// Those bytes satisfy HTTP range semantics but cannot be sent to the player.
+bool isHtmlMediaResponse(List<int> head) {
+  final prefix = utf8
+      .decode(head.take(512).toList(), allowMalformed: true)
+      .trimLeft()
+      .toLowerCase();
+  return prefix.startsWith('<!doctype html') ||
+      prefix.startsWith('<html') ||
+      prefix.startsWith('<head') ||
+      prefix.startsWith('<body');
+}
 
 /// The probe is the first request of the open sequence, through the origin lane: `Range: bytes=0-1048575`.
 /// Its 206 carries `Content-Range: bytes 0-N/<total>` plus ETag / Last-Modified (size, validator, range
@@ -95,6 +109,11 @@ class RangeSupportProbe {
         onAnswer: (a) => answer = a,
       ),
     );
+    if (isHtmlMediaResponse(head)) {
+      throw const TransportFailure.httpUnreachable(
+        cause: 'The link returned an HTML page instead of media.',
+      );
+    }
     final first = answer!;
     return RangeProbeResult(
       uri: first.uri,

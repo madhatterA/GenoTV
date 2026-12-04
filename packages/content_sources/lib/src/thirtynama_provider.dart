@@ -16,9 +16,7 @@ class ThirtyNamaProvider implements SourceProvider {
     Uri? searchUrl,
     Uri? actionUrl,
     this.domain,
-  }) : sessionFile =
-           sessionFile ??
-           defaultSessionFile('30nama'),
+  }) : sessionFile = sessionFile ?? defaultSessionFile('30nama'),
        searchUrl =
            searchUrl ??
            Uri.parse(
@@ -275,6 +273,8 @@ class ThirtyNamaProvider implements SourceProvider {
   }
 
   static const Map<String, String> _apiHeaders = {
+    'c-api-key':
+        'YygufGCvFgYR3g9sjD92Ct5ZSx7SJs4JXpuCeTS24nWAszaL4u3qCDZRULpejmzF',
     'c-useragent': 'Website',
     'c-app-version': '1.0.0',
     'c-platform': 'Website',

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:contracts/contracts.dart';
@@ -16,9 +17,7 @@ class DigiMoviezProvider implements SourceProvider {
     Uri? siteRoot,
     Uri? apiRoot,
     this.domain,
-  }) : sessionFile =
-           sessionFile ??
-           defaultSessionFile('digimoviez'),
+  }) : sessionFile = sessionFile ?? defaultSessionFile('digimoviez'),
        _siteRoot = siteRoot ?? Uri.parse('https://digimoviez.com'),
        _apiRoot = apiRoot ?? Uri.parse('https://digimoviez.com/api/app/v1');
 
@@ -56,7 +55,7 @@ class DigiMoviezProvider implements SourceProvider {
       throw const ContentSourceFailure.notFound('Choose an episode first.');
     }
     try {
-      final auth = await _sessionHeaders();
+      final auth = await _apiSessionHeaders();
       final postId = await _locate(item);
       if (postId == null) throw const ContentSourceFailure.notFound();
       final detail = _map(
@@ -76,9 +75,7 @@ class DigiMoviezProvider implements SourceProvider {
       }
       final specs = orderStreams(_sources(item, detail));
       if (specs.isEmpty && detail['need_subscription'] == true) {
-        throw const ContentSourceFailure.authRequired(
-          'DigiMoviez needs an active subscription.',
-        );
+        throw const ContentSourceFailure.subscriptionRequired();
       }
       logger.info('Resolved $id ${item.id}: ${specs.length} streams');
       return specs;
@@ -140,7 +137,11 @@ class DigiMoviezProvider implements SourceProvider {
 
   /// A public site page, with the saved login cookie when there is one. A 401/403 here is Cloudflare's
   /// challenge, never a bad login (see [_site]).
-  Future<String?> _sitePage(String step, Uri uri, {bool allowNotFound = false}) async {
+  Future<String?> _sitePage(
+    String step,
+    Uri uri, {
+    bool allowNotFound = false,
+  }) async {
     String? cookie;
     try {
       cookie = await readSessionToken(sessionFile, 'cookie');
@@ -245,19 +246,24 @@ class DigiMoviezProvider implements SourceProvider {
     return specs;
   }
 
-  /// The request headers that authenticate: the app API token, else the site login cookie a QR sign-in saved.
-  Future<Map<String, String>> _sessionHeaders() async {
+  /// The download API uses a native app token. A QR website cookie is not
+  /// a download credential and must never be sent as one.
+  Future<Map<String, String>> _apiSessionHeaders() async {
     try {
-      return {'authorization': await readSessionToken(sessionFile, 'auth_token')};
+      return {
+        'authorization': await readSessionToken(sessionFile, 'auth_token'),
+      };
     } on ContentSourceFailure {
-      return {'Cookie': await readSessionToken(sessionFile, 'cookie')};
+      throw const ContentSourceFailure.authRequired(
+        'Sign in with your DigiMoviez username and password in Providers to access links.',
+      );
     }
   }
 
   /// True when a saved session exists (it may still have expired).
   Future<bool> get signedIn async {
     try {
-      await _sessionHeaders();
+      await _apiSessionHeaders();
       return true;
     } on ContentSourceFailure {
       return false;
@@ -267,13 +273,34 @@ class DigiMoviezProvider implements SourceProvider {
   /// Signs in with the account's username and password (the DigiMoviez
   /// app API) and saves the session the provider reads.
   Future<void> signIn(String username, String password) async {
-    final response = _map(
-      await http.postJson(
-        apiRoot.replace(path: '${apiRoot.path}/login'),
-        {'username': username, 'password': password},
-        headers: {'Accept': 'application/json'},
+    final endpoint = apiRoot.replace(path: '${apiRoot.path}/login');
+    if (endpoint.scheme != 'https' || endpoint.userInfo.isNotEmpty) {
+      throw const ContentSourceFailure.accessBlocked(
+        'DigiMoviez sign-in requires an HTTPS provider domain.',
+      );
+    }
+    final reply = await http.sendWithoutRedirects(
+      'POST',
+      endpoint,
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: utf8.encode(
+        jsonEncode({'username': username, 'password': password}),
       ),
     );
+    if (reply.statusCode != 200) {
+      throw ContentSourceFailure.accessBlocked(
+        'DigiMoviez sign-in returned HTTP ${reply.statusCode}.',
+      );
+    }
+    final Map<String, dynamic> response;
+    try {
+      response = _map(jsonDecode(utf8.decode(reply.body)));
+    } on FormatException catch (error) {
+      throw ContentSourceFailure.invalidResponse(error);
+    }
     final token = response['auth_token']?.toString() ?? '';
     if (response['status'] != true || token.isEmpty) {
       throw ContentSourceFailure.authRequired(
@@ -299,7 +326,7 @@ class DigiMoviezProvider implements SourceProvider {
       return await request();
     } on ContentSourceFailure catch (error) {
       if (error.code == 'provider.auth_required') {
-        throw const ContentSourceFailure.authRequired(_blocked);
+        throw const ContentSourceFailure.accessBlocked(_blocked);
       }
       rethrow;
     }
@@ -311,10 +338,12 @@ class DigiMoviezProvider implements SourceProvider {
     final page = await _site(
       () => http.getText(_siteRoot.resolve('/account/login/')),
     );
-    final nonce = RegExp(r'''var nonce = ['"]([^'"]+)''').firstMatch(page ?? '')?.group(1);
+    final nonce = RegExp(r'''var nonce = ['"]([^'"]+)''')
+        .firstMatch(page ?? '')
+        ?.group(1);
     if (nonce == null) {
       if ((page ?? '').contains('Just a moment')) {
-        throw const ContentSourceFailure.authRequired(_blocked);
+        throw const ContentSourceFailure.accessBlocked(_blocked);
       }
       throw const ContentSourceFailure.invalidResponse(
         'DigiMoviez login page has no QR nonce',
@@ -322,16 +351,20 @@ class DigiMoviezProvider implements SourceProvider {
     }
     final reply = _map(
       await _site(
-        () => http.postForm(_ajax, {
-          'action': 'digi_qr_login_create',
-          'security': nonce,
-        }, headers: {'Accept': 'application/json'}),
+        () => http.postForm(
+          _ajax,
+          {'action': 'digi_qr_login_create', 'security': nonce},
+          headers: {'Accept': 'application/json'},
+        ),
       ),
     );
     final data = _map(reply['data']);
     final token = data['token']?.toString() ?? '';
     final url = Uri.tryParse(data['url']?.toString() ?? '');
-    if (reply['success'] != true || token.isEmpty || url == null || !url.hasScheme) {
+    if (reply['success'] != true ||
+        token.isEmpty ||
+        url == null ||
+        !url.hasScheme) {
       throw ContentSourceFailure.authRequired(
         _serverMessage(reply) ?? 'DigiMoviez did not create a QR code.',
       );
@@ -340,7 +373,13 @@ class DigiMoviezProvider implements SourceProvider {
     return (code: token, url: url);
   }
 
-  static const _tokenKeys = ['auth_token', 'token', 'jwt', 'access_token', 'api_token'];
+  static const _tokenKeys = [
+    'auth_token',
+    'token',
+    'jwt',
+    'access_token',
+    'api_token',
+  ];
 
   /// The session token in an approved poll reply: any of the likely keys, at the top level or under `user`.
   static String _approvedToken(Map<String, dynamic> data) {
@@ -356,7 +395,8 @@ class DigiMoviezProvider implements SourceProvider {
   /// `name=value; name=value` for the WordPress login cookies in the reply's Set-Cookie headers.
   static String _loginCookies(List<String> setCookies) => [
     for (final raw in setCookies)
-      if (raw.startsWith('wordpress_logged_in') || raw.startsWith('wordpress_sec_'))
+      if (raw.startsWith('wordpress_logged_in') ||
+          raw.startsWith('wordpress_sec_'))
         raw.split(';').first,
   ].join('; ');
 
@@ -375,11 +415,12 @@ class DigiMoviezProvider implements SourceProvider {
     try {
       reply = _map(
         await _site(
-          () => http.postForm(_ajax, {
-            'action': 'digi_qr_login_poll',
-            'security': nonce,
-            'token': code,
-          }, headers: {'Accept': 'application/json'}, setCookies: cookies),
+          () => http.postForm(
+            _ajax,
+            {'action': 'digi_qr_login_poll', 'security': nonce, 'token': code},
+            headers: {'Accept': 'application/json'},
+            setCookies: cookies,
+          ),
         ),
       );
     } on ContentSourceFailure catch (error) {
@@ -410,7 +451,9 @@ class DigiMoviezProvider implements SourceProvider {
         if (token.isNotEmpty) 'auth_token': token else 'cookie': cookie,
         'provider': 'digimoviez-qr',
       });
-      logger.info('DigiMoviez QR sign-in saved (${token.isNotEmpty ? 'token' : 'cookie'})');
+      logger.info(
+        'DigiMoviez QR sign-in saved (${token.isNotEmpty ? 'token' : 'cookie'})',
+      );
       return true;
     }
     if (status == 'expired') {

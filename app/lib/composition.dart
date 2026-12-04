@@ -142,6 +142,12 @@ final class AppComposition {
           id: 'moviejavan',
           name: 'MovieJavan',
           provider: _byProtocol(_matched(movieJavanStreams, catalogue: true)),
+          checkLinks: 3,
+        ),
+        PlayProviderEntry(
+          id: 'film2media',
+          name: 'Film2Media',
+          provider: _byProtocol(film2mediaStreams),
         ),
         PlayProviderEntry(
           id: 'thirtynama',
@@ -158,7 +164,7 @@ final class AppComposition {
           name: 'CCloud',
           reachable: _reachable('ccloud'),
           provider: _byProtocol(_matched(cCloud, catalogue: true)),
-          checkLinks: 1, // CCloud's servers answer one connection at a time
+          checkLinks: 1,
         ),
         PlayProviderEntry(
           id: 'playtorrio_direct',
@@ -249,6 +255,15 @@ final class AppComposition {
   StreamSubscription<List<CastDevice>>? _idleCastDiscovery;
   (Object, StackTrace)? _castDiscoveryFailure;
   late final Future<void> _displayReady = _followDisplays();
+  late final Film2MediaAccount film2media = Film2MediaAccount(
+    http: providerHttp,
+    domain: () => domains.provider('film2media'),
+  );
+
+  late final Film2MediaProvider film2mediaStreams = Film2MediaProvider(
+    account: film2media,
+  );
+
   late final MovieJavanAccount movieJavan = MovieJavanAccount(
     http: providerHttp,
     logger: logger,
@@ -1087,63 +1102,65 @@ final class AppComposition {
     );
   }
 
-  Widget _app(
-    List<AppDestination> extraDestinations,
-    String logoAsset,
-  ) => MaterialApp(
-    onGenerateTitle: (context) => AppStrings.of(context).app_title,
-    debugShowCheckedModeBanner: false,
-    navigatorObservers: <NavigatorObserver>[InputTimingObserver()],
-    locale: localeForLanguage(settings.language),
-    supportedLocales: AppStrings.supportedLocales,
-    localizationsDelegates: AppStrings.localizationsDelegates,
-    builder: (_, child) => TouchLog(
-      child: keepLayoutLtr(
-        // Windows draws video in a native window seen through a colour-keyed hole in the
-        // Flutter view, so anything translucent over the video would blend with the key
-        // colour: overlays there use their solid player-chrome colours.
-        // Android (Skia GL on Mali) BackdropFilter blur grew GPU memory to 1.2-1.9 GB and the system killed the app on a 4 GB phone (loop r05-r08); solid panels instead.
-        _tvScaled(
-          UiAccessibility(
-            reduceTransparency: Platform.isWindows || Platform.isAndroid,
-            child: BackdropGroup(
-              child: AdaptiveBehavior(
-                capabilities: isTv
-                    ? ui.PlatformCapabilities.directionalPad(
-                        remoteTouches: siriRemote?.touches,
-                      )
-                    : const ui.PlatformCapabilities(),
-                child: FavouritesScope(
-                  repository: favouritesRepository,
-                  // One-time hints: "seen" flags live in the settings store under
-                  // `hint.<id>`, not in the Settings screen.
-                  child: PlayScope(
-                    play: (context, item) =>
-                        unawaited(_openPlayFlow(context, item)),
-                    child: HintsScope(
-                      seen: (id) => settingsStore.read('hint.$id') == 'true',
-                      markSeen: (id) => unawaited(
-                        settingsStore
-                            .write('hint.$id', 'true')
-                            .catchError(
-                              (Object error, StackTrace stack) => logger.error(
-                                'saving hint flag failed',
-                                error: error,
-                                stack: stack,
-                              ),
+  Widget _app(List<AppDestination> extraDestinations, String logoAsset) =>
+      MaterialApp(
+        onGenerateTitle: (context) => AppStrings.of(context).app_title,
+        debugShowCheckedModeBanner: false,
+        navigatorObservers: <NavigatorObserver>[InputTimingObserver()],
+        locale: localeForLanguage(settings.language),
+        supportedLocales: AppStrings.supportedLocales,
+        localizationsDelegates: AppStrings.localizationsDelegates,
+        builder: (_, child) => TouchLog(
+          child: keepLayoutLtr(
+            // Windows draws video in a native window seen through a colour-keyed hole in the
+            // Flutter view, so anything translucent over the video would blend with the key
+            // colour: overlays there use their solid player-chrome colours.
+            // Android (Skia GL on Mali) BackdropFilter blur grew GPU memory to 1.2-1.9 GB and the system killed the app on a 4 GB phone (loop r05-r08); solid panels instead.
+            _tvScaled(
+              UiAccessibility(
+                reduceTransparency: Platform.isWindows || Platform.isAndroid,
+                child: BackdropGroup(
+                  child: AdaptiveBehavior(
+                    capabilities: isTv
+                        ? ui.PlatformCapabilities.directionalPad(
+                            remoteTouches: siriRemote?.touches,
+                          )
+                        : const ui.PlatformCapabilities(),
+                    child: FavouritesScope(
+                      repository: favouritesRepository,
+                      // One-time hints: "seen" flags live in the settings store under
+                      // `hint.<id>`, not in the Settings screen.
+                      child: PlayScope(
+                        play: (context, item) =>
+                            unawaited(_openPlayFlow(context, item)),
+                        child: HintsScope(
+                          seen: (id) =>
+                              settingsStore.read('hint.$id') == 'true',
+                          markSeen: (id) => unawaited(
+                            settingsStore
+                                .write('hint.$id', 'true')
+                                .catchError(
+                                  (Object error, StackTrace stack) =>
+                                      logger.error(
+                                        'saving hint flag failed',
+                                        error: error,
+                                        stack: stack,
+                                      ),
+                                ),
+                          ),
+                          child: PlayerPrefsScope(
+                            volume: () =>
+                                double.tryParse(
+                                  settingsStore.read('player.volume') ?? '',
+                                ) ??
+                                1,
+                            saveVolume: _saveVolume,
+                            fullscreen: _fullscreenOn,
+                            setFullscreen: _setFullscreen,
+                            child: _withBrightness(
+                              NavigatorBackShortcuts(child: child!),
                             ),
-                      ),
-                      child: PlayerPrefsScope(
-                        volume: () =>
-                            double.tryParse(
-                              settingsStore.read('player.volume') ?? '',
-                            ) ??
-                            1,
-                        saveVolume: _saveVolume,
-                        fullscreen: _fullscreenOn,
-                        setFullscreen: _setFullscreen,
-                        child: _withBrightness(
-                          NavigatorBackShortcuts(child: child!),
+                          ),
                         ),
                       ),
                     ),
@@ -1153,111 +1170,110 @@ final class AppComposition {
             ),
           ),
         ),
-      ),
-    ),
-    theme: AppTheme.dark(tv: isTv),
-    themeMode: ThemeMode.dark,
-    home: AppShell(
-      logoAsset: logoAsset,
-      appVersion: genotvAppVersion,
-      activeId: 'home',
-      exitOnRootBack: isAppleTv,
-      destinations: <AppDestination>[
-        ...tmdbDestinations(
-          catalogue: tmdbCatalogue,
-          favourites: favouritesRepository,
-          progress: progressRepository,
-          libraryChanged: libraryChanges,
-          onItemTap: _openDetail,
-          logger: logger,
-        ),
-        AppDestination(
-          id: 'play-link',
-          label: lookupAppStrings(const Locale('en')).common_playLink,
-          labelOf: (s) => s.common_playLink,
-          icon: PhosphorIconsRegular.link,
-          activeIcon: PhosphorIconsFill.link,
-          builder: (context) => PlayLinkPage(
-            recents: recentLinks,
-            onPlay: (link) => _playLink(context, link),
-            pickTorrent: _canPickFiles
-                ? () => pickTorrentFile(
-                    label: AppStrings.of(context).play_torrent,
-                  )
-                : null,
-          ),
-        ),
-        AppDestination(
-          id: 'downloads',
-          label: lookupAppStrings(const Locale('en')).common_downloads,
-          labelOf: (s) => s.common_downloads,
-          icon: PhosphorIconsRegular.downloadSimple,
-          activeIcon: PhosphorIconsFill.downloadSimple,
-          builder: (context) => DownloadsPage(
-            load: () => loadDownloads(
-              library: streamLibrary,
-              streamSource: streamSource,
+        theme: AppTheme.dark(tv: isTv),
+        themeMode: ThemeMode.dark,
+        home: AppShell(
+          logoAsset: logoAsset,
+          appVersion: genotvAppVersion,
+          activeId: 'home',
+          exitOnRootBack: isAppleTv,
+          destinations: <AppDestination>[
+            ...tmdbDestinations(
+              catalogue: tmdbCatalogue,
+              favourites: favouritesRepository,
+              progress: progressRepository,
+              libraryChanged: libraryChanges,
+              onItemTap: _openDetail,
               logger: logger,
             ),
-            onPlay: (item) => unawaited(_playDownload(context, item)),
-            onDelete: (item) => deleteDownload(
-              item: item,
-              library: streamLibrary,
-              streamSource: streamSource,
-              playingMessage: AppStrings.of(context).downloads_playingNow,
-            ),
-            onDeleteAll: () => deleteAllDownloads(
-              library: streamLibrary,
-              streamSource: streamSource,
-              playingMessage: AppStrings.of(context).downloads_playingNow,
-            ),
-            onKeep: (item) => _keepStored(context, item),
-            onStop: (item) => streamSource.stopKeeping(item.sourceKey),
-          ),
-        ),
-        AppDestination(
-          id: 'settings',
-          label: lookupAppStrings(const Locale('en')).common_settings,
-          labelOf: (s) => s.common_settings,
-          icon: PhosphorIconsRegular.gear,
-          activeIcon: PhosphorIconsFill.gear,
-          builder: (_) => SettingsDestination(
-            settings: settings,
-            probe: capabilities.probe,
-            audioDevices: audio.devices,
-            displayScreens:
-                Platform.isIOS || Platform.isWindows || Platform.isMacOS
-                ? displayScreens
-                : null,
-            clearCache: streamSource.clearCache,
-            cacheUsedBytes: streamSource.cacheUsedBytes,
-            savedSizes: _savedSizes,
-            clearSaved: _clearSaved,
-            providersPage: (_) => _providersPage(),
-            titleApiPage: (_) => titleApiPage(domains),
-            networkRoutesPage: (_) => _networkRoutesPage(),
-            insight: insight,
-            logger: logger,
-            logDirectory: logDirectory,
-            readLogTail: () =>
-                LogStore(Directory(logDirectory)).tail(lines: 500),
-            onExportLogs: (info) async => logPlaceName(
-              await saveLogs(
-                LogStore(Directory(logDirectory)),
-                info,
-                version: genotvAppVersion,
+            AppDestination(
+              id: 'play-link',
+              label: lookupAppStrings(const Locale('en')).common_playLink,
+              labelOf: (s) => s.common_playLink,
+              icon: PhosphorIconsRegular.link,
+              activeIcon: PhosphorIconsFill.link,
+              builder: (context) => PlayLinkPage(
+                recents: recentLinks,
+                onPlay: (link) => _playLink(context, link),
+                pickTorrent: _canPickFiles
+                    ? () => pickTorrentFile(
+                        label: AppStrings.of(context).play_torrent,
+                      )
+                    : null,
               ),
             ),
-            appVersion: genotvAppVersion,
-            onClearLogs: () => LogStore(Directory(logDirectory)).clear(),
-            logSizeBytes: () => LogStore(Directory(logDirectory)).totalBytes(),
-            crashLog: crashLog,
-          ),
+            AppDestination(
+              id: 'downloads',
+              label: lookupAppStrings(const Locale('en')).common_downloads,
+              labelOf: (s) => s.common_downloads,
+              icon: PhosphorIconsRegular.downloadSimple,
+              activeIcon: PhosphorIconsFill.downloadSimple,
+              builder: (context) => DownloadsPage(
+                load: () => loadDownloads(
+                  library: streamLibrary,
+                  streamSource: streamSource,
+                  logger: logger,
+                ),
+                onPlay: (item) => unawaited(_playDownload(context, item)),
+                onDelete: (item) => deleteDownload(
+                  item: item,
+                  library: streamLibrary,
+                  streamSource: streamSource,
+                  playingMessage: AppStrings.of(context).downloads_playingNow,
+                ),
+                onDeleteAll: () => deleteAllDownloads(
+                  library: streamLibrary,
+                  streamSource: streamSource,
+                  playingMessage: AppStrings.of(context).downloads_playingNow,
+                ),
+                onKeep: (item) => _keepStored(context, item),
+                onStop: (item) => streamSource.stopKeeping(item.sourceKey),
+              ),
+            ),
+            AppDestination(
+              id: 'settings',
+              label: lookupAppStrings(const Locale('en')).common_settings,
+              labelOf: (s) => s.common_settings,
+              icon: PhosphorIconsRegular.gear,
+              activeIcon: PhosphorIconsFill.gear,
+              builder: (_) => SettingsDestination(
+                settings: settings,
+                probe: capabilities.probe,
+                audioDevices: audio.devices,
+                displayScreens:
+                    Platform.isIOS || Platform.isWindows || Platform.isMacOS
+                    ? displayScreens
+                    : null,
+                clearCache: streamSource.clearCache,
+                cacheUsedBytes: streamSource.cacheUsedBytes,
+                savedSizes: _savedSizes,
+                clearSaved: _clearSaved,
+                providersPage: (_) => _providersPage(),
+                titleApiPage: (_) => titleApiPage(domains),
+                networkRoutesPage: (_) => _networkRoutesPage(),
+                insight: insight,
+                logger: logger,
+                logDirectory: logDirectory,
+                readLogTail: () =>
+                    LogStore(Directory(logDirectory)).tail(lines: 500),
+                onExportLogs: (info) async => logPlaceName(
+                  await saveLogs(
+                    LogStore(Directory(logDirectory)),
+                    info,
+                    version: genotvAppVersion,
+                  ),
+                ),
+                appVersion: genotvAppVersion,
+                onClearLogs: () => LogStore(Directory(logDirectory)).clear(),
+                logSizeBytes: () =>
+                    LogStore(Directory(logDirectory)).totalBytes(),
+                crashLog: crashLog,
+              ),
+            ),
+            ...extraDestinations,
+          ],
         ),
-        ...extraDestinations,
-      ],
-    ),
-  );
+      );
 
   Widget _networkRoutesPage() => NetworkRoutesScreen(
     changes: _routeChanges,
@@ -1276,6 +1292,7 @@ final class AppComposition {
     thirtyNama: thirtyNama,
     digiMoviez: digiMoviez,
     movieJavan: movieJavan,
+    film2media: film2media,
     subtitles: subtitleAccounts,
     cCloud: cCloud,
     cCloudTitles: cCloudTitles,

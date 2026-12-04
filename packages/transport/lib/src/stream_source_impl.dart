@@ -289,6 +289,14 @@ class StreamSourceImpl implements StreamSource {
         stack: stack,
       );
     }
+    final previousPath = previous?.filePath;
+    if (previousPath != null &&
+        previousPath.startsWith('${cacheDir.path}/') &&
+        await _cachedHttpIsHtml(previousPath)) {
+      _logger.warn('Discarding a cached HTML response for an HTTP stream');
+      await _discardPartial(spec, previousPath);
+      previous = null;
+    }
     // A complete copy on disk is served without asking the origin. A partial one with a stored size starts at
     // once and is checked against the origin in the background: the blocking probe is a full round trip.
     final complete = await _completeOnDisk(previous);
@@ -1132,6 +1140,19 @@ class StreamSourceImpl implements StreamSource {
       return (have: 0, total: total);
     } on TypeError {
       return (have: 0, total: total);
+    }
+  }
+
+  Future<bool> _cachedHttpIsHtml(String path) async {
+    try {
+      final file = await File(path).open();
+      try {
+        return isHtmlMediaResponse(await file.read(512));
+      } finally {
+        await file.close();
+      }
+    } on FileSystemException {
+      return false;
     }
   }
 
