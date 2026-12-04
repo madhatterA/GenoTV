@@ -78,11 +78,6 @@ Issues and pull requests are welcome, including device compatibility reports, pr
 
 GenoTV is licensed under the [GNU General Public License v3.0](LICENSE). You can use, modify, rebrand, and sell it. If you distribute a modified version, you must make its corresponding source code available to recipients under GPL-3.0. Bundled third-party components retain their respective licenses.
 
-## Contributors
-
-- **Project maintainer** — [madhatterA](https://github.com/madhatterA)
-- **AI assistants** — Claude, Gemini, Codex, DeepSeek, GLM, and Kimi
-
 ## فارسی
 
 <div dir="rtl">
