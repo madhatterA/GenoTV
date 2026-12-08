@@ -1341,7 +1341,6 @@ final class AppComposition {
       await _openPlayer(
         context,
         PlayerRoute(found.media, found.spec, providerName: entry.name),
-        onStarted: () => _rememberProvider(entry.id),
         onChangeSource: () {},
       );
     } on Object catch (error, stack) {
@@ -1456,22 +1455,6 @@ final class AppComposition {
     return null;
   }
 
-  static const _lastProviderKey = 'play.lastProvider';
-
-  /// Remembers the provider whose stream just started playing, so the next
-  /// play flow opens on it.
-  void _rememberProvider(String id) => unawaited(
-    settingsStore
-        .write(_lastProviderKey, id)
-        .catchError(
-          (Object error, StackTrace stack) => logger.error(
-            'saving last provider failed',
-            error: error,
-            stack: stack,
-          ),
-        ),
-  );
-
   /// Remembers a chosen stream for the Downloads page (its bytes are listed while they are on disk).
   void _recordStream(
     MediaItem media,
@@ -1527,7 +1510,6 @@ final class AppComposition {
         forgetSaved: _sourceCache?.forget,
         savedHealth: _sourceCache?.readHealth,
         saveHealth: _sourceCache?.writeHealth,
-        initialProviderId: settingsStore.read(_lastProviderKey),
         logger: logger,
         onLogin: () =>
             Navigator.of(flowContext)
@@ -1548,7 +1530,6 @@ final class AppComposition {
                 entry,
                 record: _recordStream,
               ),
-              onStarted: () => _rememberProvider(entry.id),
               // The player closes itself; the list it came from is already beneath it.
               onChangeSource: () {},
             ),
@@ -1599,7 +1580,6 @@ final class AppComposition {
     BuildContext context,
     PlayerRoute route, {
     Future<NextEpisode?> Function(MediaItem, SourceSpec)? nextSource,
-    VoidCallback? onStarted,
     VoidCallback? onChangeSource,
   }) async {
     await _idleReady;
@@ -1618,7 +1598,6 @@ final class AppComposition {
         // playback starts (cast setup reads strings then).
         builder: (routeContext) => ComposedPlayerRoute(
           route: route,
-          onStarted: onStarted,
           onChangeSource: onChangeSource,
           createSession: (media, source) => createPlaybackSession(
             media: media,
