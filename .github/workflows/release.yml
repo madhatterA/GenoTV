@@ -1,4 +1,4 @@
-name: GenoTV v0.4.1-alpha native artifacts
+name: GenoTV v0.4.2-alpha native artifacts
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
       version:
         description: Artifact label
         required: true
-        default: v0.4.1-alpha
+        default: v0.4.2-alpha
         type: string
       native-run-id:
         description: Reuse successful same-ref native artifacts from this workflow run (or comma-separated run IDs) when recipes match; failed or missing platforms rebuild
@@ -538,7 +538,7 @@ jobs:
       - name: Build app package
         shell: bash
         env:
-          BUILD_NUMBER: ${{ github.run_number }}
+          BUILD_NUMBER: '17'
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
@@ -547,29 +547,29 @@ jobs:
           case "$TARGET" in
             macos)
               flutter config --enable-macos-desktop --enable-macos-arm64-only
-              (cd app && flutter pub get --enforce-lockfile && GENOTV_MACOS_NATIVE_ARCHIVE_VERIFIED=1 flutter build macos --release --no-pub --build-name=0.4.1 --build-number="$BUILD_NUMBER")
+              (cd app && flutter pub get --enforce-lockfile && GENOTV_MACOS_NATIVE_ARCHIVE_VERIFIED=1 flutter build macos --release --no-pub --build-name=0.4.2 --build-number="$BUILD_NUMBER")
               mkdir dmg-root
               cp -R app/build/macos/Build/Products/Release/GenoTV.app dmg-root/
               ln -s /Applications dmg-root/Applications
-              hdiutil create -quiet -ov -fs HFS+ -format UDZO -volname GenoTV -srcfolder dmg-root "$output/GenoTV-v0.4.1-alpha-macos.dmg"
-              PACKAGE=GenoTV-v0.4.1-alpha-macos.dmg ;;
+              hdiutil create -quiet -ov -fs HFS+ -format UDZO -volname GenoTV -srcfolder dmg-root "$output/GenoTV-v0.4.2-alpha-macos.dmg"
+              PACKAGE=GenoTV-v0.4.2-alpha-macos.dmg ;;
             ios)
-              (cd app && flutter pub get --enforce-lockfile && flutter build ios --release --no-pub --no-codesign --build-name=0.4.1 --build-number="$BUILD_NUMBER")
+              (cd app && flutter pub get --enforce-lockfile && flutter build ios --release --no-pub --no-codesign --build-name=0.4.2 --build-number="$BUILD_NUMBER")
               mkdir Payload
               cp -R app/build/ios/iphoneos/Runner.app Payload/
               python3 "$output/tool/prepare_apple_release.py" Payload/Runner.app
-              zip -qry "$output/GenoTV-v0.4.1-alpha-ios-unsigned.ipa" Payload
-              PACKAGE=GenoTV-v0.4.1-alpha-ios-unsigned.ipa ;;
+              zip -qry "$output/GenoTV-v0.4.2-alpha-ios-unsigned.ipa" Payload
+              PACKAGE=GenoTV-v0.4.2-alpha-ios-unsigned.ipa ;;
             tvos)
-              (cd app && flutter-tvos pub get --enforce-lockfile && flutter-tvos build tvos --release --no-pub --no-codesign --build-name=0.4.1 --build-number="$BUILD_NUMBER")
+              (cd app && flutter-tvos pub get --enforce-lockfile && flutter-tvos build tvos --release --no-pub --no-codesign --build-name=0.4.2 --build-number="$BUILD_NUMBER")
               mkdir Payload
               cp -R app/build/tvos/Release-appletvos/Runner.app Payload/
               python3 "$output/tool/prepare_apple_release.py" Payload/Runner.app
-              zip -qry "$output/GenoTV-v0.4.1-alpha-tvos-unsigned.ipa" Payload
-              PACKAGE=GenoTV-v0.4.1-alpha-tvos-unsigned.ipa ;;
+              zip -qry "$output/GenoTV-v0.4.2-alpha-tvos-unsigned.ipa" Payload
+              PACKAGE=GenoTV-v0.4.2-alpha-tvos-unsigned.ipa ;;
             windows)
-              (cd app && flutter pub get --enforce-lockfile && flutter build windows --release --no-pub --build-name=0.4.1 --build-number="$BUILD_NUMBER")
-              PACKAGE=GenoTV-v0.4.1-alpha-windows-setup.exe ;;
+              (cd app && flutter pub get --enforce-lockfile && flutter build windows --release --no-pub --build-name=0.4.2 --build-number="$BUILD_NUMBER")
+              PACKAGE=GenoTV-v0.4.2-alpha-windows-setup.exe ;;
           esac
           echo "PACKAGE=$PACKAGE" >> "$GITHUB_ENV"
       - name: Build Windows installer
@@ -582,7 +582,7 @@ jobs:
           [Setup]
           AppId={{A3CBCA04-3B83-4B79-9B0A-1D4E8FBE3118}
           AppName=GenoTV
-          AppVersion=0.4.1
+          AppVersion=0.4.2
           AppPublisher=GenoTV
           DefaultDirName={localappdata}\Programs\GenoTV
           DefaultGroupName=GenoTV
@@ -592,7 +592,7 @@ jobs:
           ArchitecturesAllowed=x64compatible
           ArchitecturesInstallIn64BitMode=x64
           OutputDir=$env:GITHUB_WORKSPACE
-          OutputBaseFilename=GenoTV-v0.4.1-alpha-windows-setup
+          OutputBaseFilename=GenoTV-v0.4.2-alpha-windows-setup
           Compression=lzma2/ultra64
           SolidCompression=yes
           WizardStyle=modern
@@ -705,7 +705,7 @@ jobs:
       - name: Build Android phone and TV packages
         shell: bash
         env:
-          BUILD_NUMBER: ${{ github.run_number }}
+          BUILD_NUMBER: '17'
         run: |
           set -euo pipefail
           cd "$GENOTV_BUILD_ROOT/app"
@@ -715,7 +715,7 @@ jobs:
             shift
             local attempt
             for attempt in 1 2 3 4 5; do
-              if flutter build apk --release --no-pub --target-platform "$platform" --build-name=0.4.1-alpha --build-number="$BUILD_NUMBER" "$@"; then
+              if flutter build apk --release --no-pub --target-platform "$platform" --build-name=0.4.2-alpha --build-number="$BUILD_NUMBER" "$@"; then
                 return 0
               fi
               if (( attempt == 5 )); then
@@ -726,33 +726,33 @@ jobs:
             done
           }
           build_apk android-arm,android-arm64,android-x64
-          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/GenoTV-v0.4.1-alpha-android-phone.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/GenoTV-v0.4.2-alpha-android-phone.apk"
           build_apk android-arm64 --split-per-abi
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$GITHUB_WORKSPACE/GenoTV-v0.4.1-alpha-android-tv-64.apk"
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$GITHUB_WORKSPACE/GenoTV-v0.4.2-alpha-android-tv-64.apk"
           build_apk android-arm --split-per-abi
-          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "$GITHUB_WORKSPACE/GenoTV-v0.4.1-alpha-android-tv-32.apk"
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "$GITHUB_WORKSPACE/GenoTV-v0.4.2-alpha-android-tv-32.apk"
       - name: Audit all Android packages before upload
         shell: bash
         run: |
-          for apk in GenoTV-v0.4.1-alpha-android-{phone,tv-64,tv-32}.apk; do
-            suffix="${apk#GenoTV-v0.4.1-alpha-}"
+          for apk in GenoTV-v0.4.2-alpha-android-{phone,tv-64,tv-32}.apk; do
+            suffix="${apk#GenoTV-v0.4.2-alpha-}"
             python3 tool/audit_release_artifact.py --platform "${suffix%.apk}" "$apk"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: GenoTV-${{ inputs.version }}-android-phone
-          path: GenoTV-v0.4.1-alpha-android-phone.apk
+          path: GenoTV-v0.4.2-alpha-android-phone.apk
           if-no-files-found: error
           retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: GenoTV-${{ inputs.version }}-android-tv-64
-          path: GenoTV-v0.4.1-alpha-android-tv-64.apk
+          path: GenoTV-v0.4.2-alpha-android-tv-64.apk
           if-no-files-found: error
           retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: GenoTV-${{ inputs.version }}-android-tv-32
-          path: GenoTV-v0.4.1-alpha-android-tv-32.apk
+          path: GenoTV-v0.4.2-alpha-android-tv-32.apk
           if-no-files-found: error
           retention-days: 30

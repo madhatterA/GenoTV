@@ -28,7 +28,7 @@ bool get debugLoggingOn => genotvDebugLog || verboseLoggingRuntime;
 /// `--dart-define=GENOTV_APP_VERSION=...` (pubspec `version`).
 const genotvAppVersion = String.fromEnvironment(
   'GENOTV_APP_VERSION',
-  defaultValue: '0.4.0+2',
+  defaultValue: '0.4.2+17',
 );
 
 /// A sink writing one `genotv_<version>_<yyyyMMdd-HHmmss>.log` per run into
