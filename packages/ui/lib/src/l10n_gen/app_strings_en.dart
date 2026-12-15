@@ -317,7 +317,7 @@ class AppStringsEn extends AppStrings {
   String get sort_popularity => 'Popularity';
 
   @override
-  String get sort_rating => 'Rating';
+  String get sort_rating => 'TMDB rating';
 
   @override
   String get sort_releaseDate => 'Release date';

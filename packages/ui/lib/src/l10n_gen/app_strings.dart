@@ -713,7 +713,7 @@ abstract class AppStrings {
   /// Sort UI: rating; displayed in sort screens.
   ///
   /// In en, this message translates to:
-  /// **'Rating'**
+  /// **'TMDB rating'**
   String get sort_rating;
 
   /// Sort UI: releaseDate; displayed in sort screens.

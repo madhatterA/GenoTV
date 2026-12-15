@@ -84,6 +84,7 @@ class UiQrLogin {
     required this.url,
     this.expiresIn = const Duration(minutes: 5),
     this.pollEvery = const Duration(seconds: 3),
+    this.onCancel,
   });
 
   final String code;
@@ -92,6 +93,7 @@ class UiQrLogin {
   /// How long the code is polled before it counts as expired (the viewer can ask for a new one).
   final Duration expiresIn;
   final Duration pollEvery;
+  final VoidCallback? onCancel;
 }
 
 /// Settings → Providers: every provider, free ones first with a Free tag;
@@ -153,22 +155,29 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     _accounts = widget.load();
   });
 
+  /// Effective login flow for an account; enforces QR-only sign-in for DigiMoviez.
+  static UiProviderLogin _effectiveLogin(UiProviderAccount account) =>
+      account.id == 'digimoviez' && account.login == UiProviderLogin.credentials
+      ? UiProviderLogin.qr
+      : account.login;
+
   Future<void> _login(UiProviderAccount account) async {
     final bool? done;
-    if (account.login == UiProviderLogin.qr) {
+    final login = _effectiveLogin(account);
+    if (login == UiProviderLogin.qr) {
       done = await showAppDialog<bool>(
         context: context,
         builder: (_) => _QrDialog(
           name: account.name,
           start: () => widget.onStartQr(account.id),
-          poll: (login) => widget.onPollQr(account.id, login),
+          poll: (qr) => widget.onPollQr(account.id, qr),
           onCopy:
               widget.copyLink ??
               (text) => Clipboard.setData(ClipboardData(text: text)),
           onOpen: widget.buyAsQr ? null : widget.onBuy,
         ),
       );
-    } else if (account.login == UiProviderLogin.captcha) {
+    } else if (login == UiProviderLogin.captcha) {
       final start = widget.onStartCaptcha;
       final submit = widget.onSubmitCaptcha;
       if (start == null || submit == null) return;
@@ -186,7 +195,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
         context: context,
         builder: (_) => _CredentialsDialog(
           name: account.name,
-          keyOnly: account.login == UiProviderLogin.apiKey,
+          keyOnly: login == UiProviderLogin.apiKey,
           submit: (user, password) =>
               widget.onCredentials(account.id, user, password),
         ),
@@ -333,7 +342,8 @@ class _ProviderCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = RivuletTokens.of(context);
     final styles = tokens.typeStyles;
-    final status = switch (account.login) {
+    final login = _ProvidersScreenState._effectiveLogin(account);
+    final status = switch (login) {
       UiProviderLogin.none => AppStrings.of(context).providers_noAccount,
       UiProviderLogin.unavailable => AppStrings.of(
         context,
@@ -396,16 +406,16 @@ class _ProviderCard extends StatelessWidget {
               spacing: RivuletSpacing.s8,
               runSpacing: RivuletSpacing.s8,
               children: <Widget>[
-                if (account.login == UiProviderLogin.apiKey)
+                if (login == UiProviderLogin.apiKey)
                   AppChip(
                     key: ValueKey<String>('provider-login-${account.id}'),
                     icon: PhosphorIconsRegular.key,
                     label: AppStrings.of(context).providers_changeApiKey,
                     onActivate: onLogin,
                   )
-                else if (account.login == UiProviderLogin.credentials ||
-                    account.login == UiProviderLogin.captcha ||
-                    account.login == UiProviderLogin.qr)
+                else if (login == UiProviderLogin.credentials ||
+                    login == UiProviderLogin.captcha ||
+                    login == UiProviderLogin.qr)
                   account.loggedIn
                       ? AppChip(
                           key: ValueKey<String>(
@@ -417,10 +427,10 @@ class _ProviderCard extends StatelessWidget {
                         )
                       : AppChip(
                           key: ValueKey<String>('provider-login-${account.id}'),
-                          icon: account.login == UiProviderLogin.qr
+                          icon: login == UiProviderLogin.qr
                               ? PhosphorIconsRegular.qrCode
                               : PhosphorIconsRegular.signIn,
-                          label: account.login == UiProviderLogin.qr
+                          label: login == UiProviderLogin.qr
                               ? AppStrings.of(context).providers_signInQr
                               : AppStrings.of(context).providers_signIn,
                           onActivate: onLogin,
@@ -764,6 +774,7 @@ class _QrDialogState extends State<_QrDialog> with WidgetsBindingObserver {
   String? _error;
   Timer? _timer;
   bool _polling = false;
+  bool _dismissed = false;
   DateTime? _deadline;
   int _failures = 0;
 
@@ -786,6 +797,7 @@ class _QrDialogState extends State<_QrDialog> with WidgetsBindingObserver {
 
   Future<void> _begin() async {
     _timer?.cancel();
+    _login?.onCancel?.call();
     setState(() {
       _login = null;
       _error = null;
@@ -793,7 +805,10 @@ class _QrDialogState extends State<_QrDialog> with WidgetsBindingObserver {
     _failures = 0;
     try {
       final login = await widget.start();
-      if (!mounted) return;
+      if (!mounted || _dismissed) {
+        login.onCancel?.call();
+        return;
+      }
       setState(() => _login = login);
       _deadline = DateTime.now().add(login.expiresIn);
       _timer = Timer.periodic(login.pollEvery, (_) => unawaited(_pollOnce()));
@@ -809,8 +824,10 @@ class _QrDialogState extends State<_QrDialog> with WidgetsBindingObserver {
         !mounted ||
         login == null ||
         deadline == null ||
-        _error != null)
+        _error != null ||
+        _dismissed) {
       return;
+    }
     if (DateTime.now().isAfter(deadline)) {
       _timer?.cancel();
       setState(() => _error = AppStrings.of(context).providers_codeExpired);
@@ -819,12 +836,14 @@ class _QrDialogState extends State<_QrDialog> with WidgetsBindingObserver {
     _polling = true;
     try {
       final done = await widget.poll(login);
+      if (_dismissed || !identical(login, _login)) return;
       _failures = 0;
       if (done && mounted) {
         _timer?.cancel();
         Navigator.pop(context, true);
       }
     } on Object catch (error) {
+      if (_dismissed || !identical(login, _login)) return;
       // A clear sign-in failure from the provider is final; only transient errors are retried.
       final definitive =
           error is ProviderFailure && error.code == 'provider.auth_required';
@@ -841,15 +860,29 @@ class _QrDialogState extends State<_QrDialog> with WidgetsBindingObserver {
   static String _errorText(Object error) =>
       error is ProviderFailure ? error.message : '$error';
 
+  void _dismiss({bool approved = false}) {
+    if (_dismissed) return;
+    _dismissed = true;
+    _timer?.cancel();
+    if (!approved) _login?.onCancel?.call();
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _timer?.cancel();
+    _dismiss();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope<bool>(
+    onPopInvokedWithResult: (popped, result) {
+      if (popped) _dismiss(approved: result == true);
+    },
+    child: _content(context),
+  );
+
+  Widget _content(BuildContext context) {
     final tokens = RivuletTokens.of(context);
     final styles = tokens.typeStyles;
     final login = _login;

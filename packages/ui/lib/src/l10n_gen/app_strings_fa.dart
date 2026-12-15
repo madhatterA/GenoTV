@@ -320,7 +320,7 @@ class AppStringsFa extends AppStrings {
   String get sort_popularity => 'محبوبیت';
 
   @override
-  String get sort_rating => 'امتیاز';
+  String get sort_rating => 'امتیاز TMDB';
 
   @override
   String get sort_releaseDate => 'تاریخ انتشار';

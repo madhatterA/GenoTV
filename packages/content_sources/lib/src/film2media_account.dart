@@ -32,6 +32,9 @@ class Film2MediaAccount {
   Uri? _signedInOrigin;
   _Film2MediaChallengeState? _challenge;
   final List<_ScopedCookie> _cookies = [];
+  int _sessionRevision = 0;
+
+  int get sessionRevision => _sessionRevision;
 
   static const _siteDomains = {'f2mn.top', 'honaryab.top', 'tejaratban.top'};
   static const _authDomains = {'ravinaz.top', 'myf2ms.top', ..._siteDomains};
@@ -86,6 +89,7 @@ class Film2MediaAccount {
   }
 
   Future<Film2MediaCaptcha> beginLogin() async {
+    _sessionRevision++;
     await _prepareOrigin();
     _challenge = null;
     final profile = await _getFollowingRedirects(origin.resolve('/profile/'));
@@ -219,6 +223,7 @@ class Film2MediaAccount {
           await _verifiedProfile(startingAt: landing.uri) == null) {
         return 'Sign-in could not be verified. Refresh the CAPTCHA and try again.';
       }
+      _sessionRevision++;
       await _saveSession();
       verified = true;
       return null;
@@ -235,6 +240,7 @@ class Film2MediaAccount {
   }
 
   Future<void> signOut() async {
+    _sessionRevision++;
     _challenge = null;
     _signedInOrigin = null;
     _cookies.clear();
@@ -342,6 +348,7 @@ class Film2MediaAccount {
   Future<void> _prepareOrigin() async {
     final next = origin;
     if (_activeOrigin != null && _activeOrigin != next) {
+      _sessionRevision++;
       _challenge = null;
       _signedInOrigin = null;
       _cookies.clear();

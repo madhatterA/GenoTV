@@ -75,12 +75,27 @@ class ProviderHttp {
     Map<String, String> headers = const {},
     bool allowNotFound = false,
     bool redactLastPathSegment = false,
+  }) => getJsonWithCancel(
+    uri,
+    headers: headers,
+    allowNotFound: allowNotFound,
+    redactLastPathSegment: redactLastPathSegment,
+  );
+
+  Future<Object?> getJsonWithCancel(
+    Uri uri, {
+    Map<String, String> headers = const {},
+    bool allowNotFound = false,
+    bool redactLastPathSegment = false,
+    RequestCancelToken? cancel,
   }) async {
-    final body = await getText(
+    final body = await _request(
+      'GET',
       uri,
       headers: headers,
       allowNotFound: allowNotFound,
       redactLastPathSegment: redactLastPathSegment,
+      cancel: cancel,
     );
     if (body == null) return null;
     try {
@@ -100,6 +115,7 @@ class ProviderHttp {
     Map<String, String> form, {
     Map<String, String> headers = const {},
     List<String>? setCookies,
+    bool redactLastPathSegment = false,
   }) async {
     final body = await _request(
       'POST',
@@ -115,6 +131,7 @@ class ProviderHttp {
           )
           .join('&'),
       setCookies: setCookies,
+      redactLastPathSegment: redactLastPathSegment,
     );
     try {
       final payload = body!;
@@ -165,6 +182,7 @@ class ProviderHttp {
     bool redactLastPathSegment = false,
     String? body,
     List<String>? setCookies,
+    RequestCancelToken? cancel,
   }) async {
     final clock = Stopwatch()..start();
     try {
@@ -176,6 +194,7 @@ class ProviderHttp {
         redactLastPathSegment: redactLastPathSegment,
         body: body,
         setCookies: setCookies,
+        cancel: cancel,
       );
       if (bytes == null) {
         _logRequest(
@@ -225,10 +244,14 @@ class ProviderHttp {
     bool redactLastPathSegment = false,
     String? body,
     List<String>? setCookies,
+    RequestCancelToken? cancel,
   }) async {
     // GET/HEAD are safe to resend once on a fresh connection; POST never.
     final attempts = method == 'GET' || method == 'HEAD' ? 2 : 1;
     for (var attempt = 1; ; attempt++) {
+      if (cancel?.isCancelled == true) {
+        throw const RequestCancelledException();
+      }
       final clock = Stopwatch()..start();
       try {
         return await _fetchOnce(
@@ -238,8 +261,14 @@ class ProviderHttp {
           allowNotFound: allowNotFound,
           body: body,
           setCookies: setCookies,
+          cancel: cancel,
         );
+      } on RequestCancelledException {
+        rethrow;
       } on ContentSourceFailure catch (error) {
+        if (cancel?.isCancelled == true) {
+          throw const RequestCancelledException();
+        }
         if (error.code != const ContentSourceFailure.network(null).code ||
             attempt >= attempts) {
           rethrow;
@@ -310,12 +339,20 @@ class ProviderHttp {
     bool allowNotFound = false,
     String? body,
     List<String>? setCookies,
+    RequestCancelToken? cancel,
   }) async {
+    if (cancel?.isCancelled == true) {
+      throw const RequestCancelledException();
+    }
     try {
-      final response = await _router.send(_client, method, uri, {
-        'User-Agent': 'Mozilla/5.0',
-        ...headers,
-      }, body: body == null ? null : utf8.encode(body));
+      final response = await _router.send(
+        _client,
+        method,
+        uri,
+        {'User-Agent': 'Mozilla/5.0', ...headers},
+        body: body == null ? null : utf8.encode(body),
+        cancel: cancel,
+      );
       setCookies?.addAll(
         response.headers[HttpHeaders.setCookieHeader] ?? const [],
       );
@@ -326,6 +363,7 @@ class ProviderHttp {
       if (response.statusCode == 401 || response.statusCode == 403) {
         throw ContentSourceFailure.authRequired(
           'The provider rejected the request (HTTP ${response.statusCode}).',
+          response.statusCode,
         );
       }
       if (response.statusCode == 404) {
@@ -337,15 +375,29 @@ class ProviderHttp {
       if (response.statusCode >= 400) {
         throw ContentSourceFailure.unavailable(response.statusCode);
       }
-      final bytes = await response
+      final bodyFuture = response
           .fold<List<int>>(<int>[], (out, chunk) => out..addAll(chunk))
           .timeout(_bodyTimeout);
+      final bytes = cancel == null
+          ? await bodyFuture
+          : await Future.any<List<int>>([
+              bodyFuture,
+              cancel.whenCancelled.then<List<int>>((_) {
+                bodyFuture.ignore();
+                throw const RequestCancelledException();
+              }),
+            ]);
       return Uint8List.fromList(bytes);
+    } on RequestCancelledException {
+      rethrow;
     } on ContentSourceFailure {
       rethrow;
     } on FormatException catch (error) {
       throw ContentSourceFailure.invalidResponse(error);
     } on Object catch (error) {
+      if (cancel?.isCancelled == true) {
+        throw const RequestCancelledException();
+      }
       // After a network switch the pooled keep-alive sockets are dead; drop
       // them so the next request starts from a fresh connection.
       _client.close();

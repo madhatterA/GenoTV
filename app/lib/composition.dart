@@ -35,6 +35,7 @@ import 'android_log_sink.dart';
 import 'transport_options.dart';
 import 'playback_insight.dart';
 import 'playback_session.dart';
+import 'engine_cache_lease.dart';
 import 'frame_stall_log.dart';
 import 'tv_input_log.dart';
 import 'ui_bindings.dart';
@@ -59,6 +60,10 @@ List<PlayProviderEntry> onlyProviders(
 }
 
 final class AppComposition {
+  // Shadow comparisons must never exhaust the real reservation pool.
+  static final _playbackLedger = PlaybackLedger();
+  static final playbackGrants = PlaybackLedger();
+
   AppComposition._({
     required this.logger,
     required this.logDirectory,
@@ -90,7 +95,10 @@ final class AppComposition {
     required this.torrents,
     required this.closeDatabase,
     this.crashLog,
-  });
+  }) {
+    playbackGrants.addPressureListener(_prefetch.onMemoryPressure);
+    _memoryObserver;
+  }
 
   final AppLogger logger;
 
@@ -386,12 +394,13 @@ final class AppComposition {
       },
     );
     final paths = AppPaths(logger: logger);
-    // The four folder lookups are independent: ask them together.
-    final (support, logs, cacheDir, mediaCache) = await (
+    // The five folder lookups are independent: ask them together.
+    final (support, logs, cacheDir, mediaCache, torrentState) = await (
       paths.support,
       paths.logs,
       paths.cache,
       paths.mediaCache,
+      paths.torrentState,
     ).wait;
     final platformChannel = MethodPlatformChannel();
     final mirror = Platform.operatingSystem == 'tvos'
@@ -513,6 +522,9 @@ final class AppComposition {
     StreamSourceImpl createStreamSource() => StreamSourceImpl(
       logger: logger,
       cacheDir: mediaCache,
+      resumeDir: torrentState,
+      playbackGrants: playbackGrants,
+      residentBytes: PlaybackMemory.currentResidentBytes,
       state: transportState,
     );
     // Route results: provider calls walk it, the checker (below) keeps it current.
@@ -978,9 +990,18 @@ final class AppComposition {
     create: (policy) => createPlaybackControllerForLogger(
       logger,
       hdrPolicy: policy,
-      directCacheBytes: _directCacheBytes(logger),
+      cacheOwner: () => EngineCacheLease(playbackGrants, totalRam: _machineRam(logger)),
     ),
     logger: logger,
+    ledger: playbackGrants,
+  );
+
+  late final PlaybackMemory _memoryObserver = PlaybackMemory(
+    onPressureLevel: (level) {
+      playbackGrants.reportPressure(level);
+      _playbackLedger.reportPressure(level);
+    },
+    onLifecycle: (_) {},
   );
 
   PlaybackController createPlaybackController() =>
@@ -1040,6 +1061,7 @@ final class AppComposition {
       passthroughEnabled: true,
     );
     return PlaybackSession(
+      playbackLedger: _playbackLedger,
       media: media,
       source: source,
       streamSource: streamSource,
@@ -1303,7 +1325,10 @@ final class AppComposition {
 
   /// The open movie page's prefetch, or the settled episode of a series page
   /// (one at a time: a newer one replaces it, closing that page stops it).
-  late final PrefetchSlot _prefetch = PrefetchSlot(() => playProviders);
+  late final PrefetchSlot _prefetch = PrefetchSlot(
+    () => playProviders,
+    shouldSuppress: () => playbackGrants.underPressure,
+  );
 
   void _movieOpened(MediaItem movie) => _prefetch.open(movie);
 
@@ -1626,6 +1651,8 @@ final class AppComposition {
 
   Future<void> dispose() async {
     _disposed = true;
+    playbackGrants.removePressureListener(_prefetch.onMemoryPressure);
+    _memoryObserver.dispose();
     routeChecker.dispose();
     _routeChanges.dispose();
     await _audioDeviceKeepAlive.dispose();
@@ -1655,16 +1682,14 @@ PlaybackController createPlaybackControllerForLogger(
   AppLogger logger, {
   HdrPolicy hdrPolicy = HdrPolicy.auto,
   int directCacheBytes = defaultDirectCacheBytes,
+  EngineCacheOwner Function()? cacheOwner,
 }) => createPlaybackController(
   logger: logger,
   hdrPolicy: hdrPolicy,
   directCacheBytes: directCacheBytes,
+  cacheOwner: cacheOwner,
 );
 
-int? _ramBudgetOfMachine;
-
-/// The transport's RAM budget (10% of this machine's RAM, 64-512 MiB), also
-/// the size of mpv's cache for a direct remote file.
 /// True for a machine with 2 GiB of memory or less. A failed read counts as
 /// not small and is logged.
 bool _smallRam(AppLogger logger) {
@@ -1696,17 +1721,11 @@ int _limitedByFreeSpace(int tableBytes, Directory dir, AppLogger logger) {
   }
 }
 
-int _directCacheBytes(AppLogger logger) {
+int? _machineRam(AppLogger logger) {
   try {
-    return _ramBudgetOfMachine ??= ramBudgetBytes(FsNative().totalRamBytes());
+    return FsNative().totalRamBytes();
   } on Object catch (error, stack) {
-    // The probe lives in the native transport library; without it the
-    // playback default is used and the failure is on record.
-    logger.warn(
-      'RAM budget unavailable, using the default mpv cache',
-      error: error,
-      stack: stack,
-    );
-    return defaultDirectCacheBytes;
+    logger.warn('Playback memory measurement unavailable', error: error, stack: stack);
+    return null;
   }
 }

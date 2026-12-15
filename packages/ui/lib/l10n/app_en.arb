@@ -102,7 +102,7 @@
   "search_promptBody": "Type a title, a person or a year.",
   "search_recent": "Recent searches",
   "sort_popularity": "Popularity",
-  "sort_rating": "Rating",
+  "sort_rating": "TMDB rating",
   "sort_releaseDate": "Release date",
   "sort_titleAz": "Title A–Z",
   "state_emptyTitle": "Nothing here yet",

@@ -77,6 +77,7 @@ class RangeSupportProbe {
           headBytes,
         );
       } on TransportFailure catch (error) {
+        if (isPermanentAuthCause(error.cause)) rethrow;
         // A dead first address fails the connect after the connect timeout;
         // the retry reaches a working one (tvOS F3, 2026-11-09).
         final cause = error.cause.toString();

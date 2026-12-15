@@ -1,11 +1,13 @@
 import 'dart:convert';
 
 import 'package:contracts/contracts.dart';
+import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html;
 
 import 'content_source_failure.dart';
 import 'cross_match.dart';
 import 'film2media_account.dart';
+import 'provider_http.dart';
 
 /// IMDb-aware title search and stream extraction for an authenticated account.
 /// Search is capped by the provider's observed ten-result suggestion response;
@@ -14,6 +16,7 @@ class Film2MediaProvider implements SourceProvider {
   Film2MediaProvider({required this.account});
 
   final Film2MediaAccount account;
+  _Film2MediaInventory? _episodeInventory;
   final Map<String, _Film2MediaTitle> _recentSearch = {};
 
   @override
@@ -68,100 +71,169 @@ class Film2MediaProvider implements SourceProvider {
         'The Film2Media title kind does not match.',
       );
     }
-    final candidate = await _findTitle(item);
-    final baseId = candidate.item.id;
-    final expectedImdb = item.imdbId ?? candidate.item.imdbId;
-    if (expectedImdb == null) {
-      throw const ContentSourceFailure.notFound('This title has no IMDb id.');
+    final providerId = _providerId.firstMatch(item.id);
+    final localId = providerId == null
+        ? null
+        : 'film2media:${providerId[1]}:${providerId[2]}';
+    final imdb = _normalizeImdb(item.imdbId);
+    final episodeKey = series
+        ? (item.seasonNumber, item.episodeNumber)
+        : (null, null);
+    final showId = localId ?? imdb;
+    final cached = _episodeInventory;
+    if (series &&
+        showId != null &&
+        cached != null &&
+        cached.show == (showId, imdb, item.year) &&
+        cached.origin == account.origin &&
+        cached.site == account.siteOrigin &&
+        cached.session == account.sessionRevision &&
+        cached.age.elapsed < const Duration(minutes: 1)) {
+      final sources = cached.downloads[episodeKey];
+      if (sources != null) return sources;
     }
-    if (candidate.item.kind != item.kind ||
-        (candidate.item.imdbId != null &&
-            candidate.item.imdbId != expectedImdb) ||
-        (candidate.item.year != null &&
-            item.year != null &&
-            candidate.item.year != item.year)) {
-      throw const ContentSourceFailure.notFound(
-        'The provider result does not match the selected IMDb title and year.',
+    final attempted = <Uri>{};
+    final unresolved = <Uri, _Film2MediaTitle>{};
+    var foundTitle = false;
+
+    Future<List<SourceSpec>?> inspect(_Film2MediaTitle candidate) async {
+      if (attempted.length >= 4 || !attempted.add(candidate.page)) return null;
+      final origin = account.origin;
+      final site = account.siteOrigin;
+      final session = account.sessionRevision;
+      final document = await _verifiedPage(candidate, item, imdb);
+      if (origin != account.origin ||
+          site != account.siteOrigin ||
+          session != account.sessionRevision) {
+        throw const ContentSourceFailure.authRequired(
+          'The Film2Media session changed. Try again.',
+        );
+      }
+      if (document == null) return null;
+      foundTitle = true;
+      final downloads = _parseDownloads(
+        document,
+        origin: site,
+        id: candidate.item.id,
+        series: series,
       );
+      final specs = downloads[episodeKey];
+      if (series && showId != null && specs != null) {
+        _episodeInventory = _Film2MediaInventory(
+          show: (showId, imdb, item.year),
+          origin: origin,
+          site: site,
+          session: session,
+          downloads: downloads,
+        );
+      }
+      return specs;
     }
-    final response = await account.getAuthenticated(candidate.page);
+
+    final recent = _recentSearch[localId];
+    if (recent != null &&
+        _canMatch(recent, item, imdb, localId) &&
+        Film2MediaAccount.isSiteOrigin(account.siteOrigin, recent.page)) {
+      final specs = await inspect(recent);
+      if (specs != null) return specs;
+    }
+
+    final title = item.title.trim();
+    final normalizedTitle = normTitle(title);
+    final queries = {
+      if (title.isNotEmpty) title,
+      ?imdb,
+      if (normalizedTitle.isNotEmpty && normalizedTitle != title.toLowerCase())
+        normalizedTitle,
+    };
+    for (final query in queries) {
+      final results = await _searchTitles(query);
+      for (final candidate in results) {
+        if (!_canMatch(candidate, item, imdb, localId)) continue;
+        final hit = candidate.item;
+        if (hit.id == localId || (imdb != null && hit.imdbId == imdb)) {
+          final specs = await inspect(candidate);
+          if (specs != null) return specs;
+        } else if (item.year != null &&
+            item.year == hit.year &&
+            normalizedTitle.isNotEmpty &&
+            (normTitle(hit.title) == normalizedTitle ||
+                normTitle(candidate.localizedTitle) == normalizedTitle)) {
+          unresolved[candidate.page] = candidate;
+        }
+      }
+    }
+
+    if (unresolved.length == 1) {
+      final specs = await inspect(unresolved.values.single);
+      if (specs != null) return specs;
+    }
+    throw ContentSourceFailure.notFound(
+      foundTitle
+          ? 'No matching Film2Media downloads were found.'
+          : attempted.isEmpty && unresolved.isEmpty
+          ? 'Film2Media has no matching title.'
+          : 'Film2Media could not verify the selected IMDb title.',
+    );
+  }
+
+  static bool _canMatch(
+    _Film2MediaTitle candidate,
+    MediaItem item,
+    String? imdb,
+    String? localId,
+  ) {
+    final hit = candidate.item;
+    return hit.kind == item.kind &&
+        (imdb == null || hit.imdbId == null || hit.imdbId == imdb) &&
+        (localId == null || hit.id == localId);
+  }
+
+  Future<Document?> _verifiedPage(
+    _Film2MediaTitle candidate,
+    MediaItem item,
+    String? imdb,
+  ) async {
+    final ProviderHttpResponse response;
+    try {
+      response = await account.getAuthenticated(candidate.page);
+    } on ContentSourceFailure catch (failure) {
+      if (failure.code == 'provider.not_found') return null;
+      rethrow;
+    }
     if (response.statusCode != 200 || response.contentType != 'text/html') {
       throw const ContentSourceFailure.invalidResponse();
     }
     final document = html.parse(
       utf8.decode(response.body, allowMalformed: true),
     );
-    final pageImdb = _pageImdb(document);
-    final canonicalPath = document
-        .querySelector('meta[property="og:url"]')
-        ?.attributes['content'];
-    final canonicalPage = canonicalPath == null
-        ? null
-        : account.siteOrigin.resolve(canonicalPath);
-    final matchesCataloguePage =
-        pageImdb == null &&
-        candidate.item.imdbId == expectedImdb &&
-        canonicalPage != null &&
-        Film2MediaAccount.isKnownProviderOrigin(canonicalPage) &&
-        canonicalPage.path == candidate.page.path;
-    if (pageImdb != expectedImdb && !matchesCataloguePage) {
-      throw const ContentSourceFailure.notFound(
-        'The provider page IMDb id did not match.',
-      );
+    final pageIds = _pageImdbIds(document);
+    final row = candidate.item;
+    final expected = imdb ?? row.imdbId;
+    if (pageIds.isNotEmpty) {
+      // A caller without IMDb can use one identity independently confirmed
+      // by the provider's detail page for the already matched title and year.
+      return pageIds.length == 1 &&
+              (expected == null || pageIds.single == expected)
+          ? document
+          : null;
     }
-    final specs = _parseDownloads(
-      document,
-      origin: account.siteOrigin,
-      id: baseId,
-      series: series,
-      season: item.seasonNumber,
-      episode: item.episodeNumber,
+    final path = Uri.tryParse(
+      document
+              .querySelector('meta[property="og:url"]')
+              ?.attributes['content'] ??
+          '',
     );
-    if (specs.isEmpty) {
-      throw const ContentSourceFailure.notFound(
-        'No matching downloads were found.',
-      );
+    final canonical = path == null ? null : account.siteOrigin.resolveUri(path);
+    if (expected != null &&
+        row.imdbId == expected &&
+        (item.year == null || row.year == null || item.year == row.year) &&
+        canonical != null &&
+        Film2MediaAccount.isKnownProviderOrigin(canonical) &&
+        canonical.path == candidate.page.path) {
+      return document;
     }
-    return specs;
-  }
-
-  Future<_Film2MediaTitle> _findTitle(MediaItem item) async {
-    final parsedId = _providerId.firstMatch(item.id);
-    final localId = parsedId == null
-        ? null
-        : 'film2media:${parsedId[1]}:${parsedId[2]}';
-    final recent = _recentSearch[localId];
-    if (recent != null &&
-        Film2MediaAccount.isSiteOrigin(account.siteOrigin, recent.page)) {
-      return recent;
-    }
-    final results = await _searchTitles(item.title.trim());
-    if (localId != null) {
-      final exact = results
-          .where((result) => result.item.id == localId)
-          .firstOrNull;
-      if (exact != null) return exact;
-    } else {
-      final matched = matchTitle(item, results.map((result) => result.item));
-      if (matched != null) {
-        return results.firstWhere(
-          (result) => result.item.id == matched.item.id,
-        );
-      }
-      final imdb = item.imdbId;
-      if (imdb != null) {
-        final byImdb = (await _searchTitles(imdb))
-            .where(
-              (result) =>
-                  result.item.kind == item.kind && result.item.imdbId == imdb,
-            )
-            .toList();
-        if (byImdb.length == 1) return byImdb.single;
-      }
-    }
-    throw const ContentSourceFailure.notFound(
-      'Film2Media has no matching title.',
-    );
+    return null;
   }
 
   @override
@@ -208,15 +280,15 @@ class Film2MediaProvider implements SourceProvider {
         continue;
       }
       final id = 'film2media:$kind:$rawId';
-      if (!seen.add(id)) continue;
-      final page = origin.resolve(url);
-      if (!Film2MediaAccount.isSiteOrigin(origin, page)) continue;
+      final path = Uri.tryParse(url);
+      if (path == null) continue;
+      final page = origin.resolveUri(path);
+      if (!Film2MediaAccount.isSiteOrigin(origin, page) || !seen.add(id)) {
+        continue;
+      }
       final title = (html.parseFragment(rawTitle).text ?? '').trim();
       if (title.isEmpty) continue;
-      final imdbRaw = row['imdb_id']?.toString().trim();
-      final imdb = imdbRaw != null && _imdbPattern.hasMatch(imdbRaw)
-          ? imdbRaw
-          : null;
+      final imdb = _normalizeImdb(row['imdb_id']?.toString());
       final year = int.tryParse(row['year']?.toString() ?? '');
       titles.add(
         _Film2MediaTitle(
@@ -228,21 +300,34 @@ class Film2MediaProvider implements SourceProvider {
             year: year,
           ),
           page,
+          html.parseFragment(row['title_fa']?.toString() ?? '').text ?? '',
         ),
       );
     }
     return titles;
   }
 
-  static String? _pageImdb(dynamic document) {
-    for (final anchor in document.querySelectorAll(
-      'a[href*="imdb.com/title/tt"]',
-    )) {
-      final match = RegExp(r'(tt\d+)')
-          .firstMatch(anchor.attributes['href'] ?? '');
-      if (match != null) return match[1];
+  static String? _normalizeImdb(String? value) {
+    final normalized = value?.trim().toLowerCase();
+    return normalized != null && _imdbPattern.hasMatch(normalized)
+        ? normalized
+        : null;
+  }
+
+  static Set<String> _pageImdbIds(Document document) {
+    final ids = <String>{};
+    for (final anchor in document.querySelectorAll('a[href]')) {
+      final uri = Uri.tryParse(anchor.attributes['href'] ?? '');
+      if (uri == null ||
+          (uri.host != 'www.imdb.com' && uri.host != 'imdb.com') ||
+          uri.pathSegments.length < 2 ||
+          uri.pathSegments.first != 'title') {
+        continue;
+      }
+      final imdb = _normalizeImdb(uri.pathSegments[1]);
+      if (imdb != null) ids.add(imdb);
     }
-    return null;
+    return ids;
   }
 
   /// Pure detail-page parser used to validate fixture-backed download rows.
@@ -253,33 +338,37 @@ class Film2MediaProvider implements SourceProvider {
     required bool series,
     required int? season,
     required int? episode,
-  }) => _parseDownloads(
-    html.parse(body),
-    origin: origin,
-    id: id,
-    series: series,
-    season: season,
-    episode: episode,
-  );
+  }) =>
+      _parseDownloads(
+        html.parse(body),
+        origin: origin,
+        id: id,
+        series: series,
+      )[(season, episode)] ??
+      const [];
 
-  static List<SourceSpec> _parseDownloads(
-    dynamic document, {
+  static _DownloadInventory _parseDownloads(
+    Document document, {
     required Uri origin,
     required String id,
     required bool series,
-    required int? season,
-    required int? episode,
   }) {
     final anchors = series
         ? document.querySelectorAll('.series-downloaditems a.btn-default[href]')
         : document.querySelectorAll('.download-list a.btn-download[href]');
-    final specs = <SourceSpec>[];
-    var index = 0;
+    final downloads = <(int?, int?), List<SourceSpec>>{};
+    final seen = <((int?, int?), Uri)>{};
     for (final anchor in anchors) {
-      final href = (anchor.attributes['href'] as String?)?.trim();
+      final href = anchor.attributes['href']?.trim();
       if (href == null || href.isEmpty) continue;
-      final uri = origin.resolve(href);
-      if (uri.scheme != 'https' || uri.userInfo.isNotEmpty) continue;
+      final path = Uri.tryParse(href);
+      if (path == null) continue;
+      final uri = origin.resolveUri(path);
+      if (uri.scheme != 'https' ||
+          uri.host.isEmpty ||
+          uri.userInfo.isNotEmpty) {
+        continue;
+      }
       final filename = uri.pathSegments.lastOrNull;
       // The movie rows also have web player, subtitle, and copy controls with
       // this same CSS class. The real download link identifies the media file.
@@ -293,37 +382,10 @@ class Film2MediaProvider implements SourceProvider {
         anchor.parent?.text,
         anchor.parent?.parent?.text,
       ].whereType<String>().join(' ').replaceAll(RegExp(r'\s+'), ' ').trim();
-      final episodePattern = RegExp(
-        r's(\d{1,2})e(\d{1,2})',
-        caseSensitive: false,
-      );
-      final episodeTag =
-          episodePattern.firstMatch(filename) ??
-          episodePattern.firstMatch(context);
-      if (series) {
-        var seasonContainer = anchor.parent;
-        while (seasonContainer != null &&
-            !seasonContainer.classes.contains('download-season')) {
-          seasonContainer = seasonContainer.parent;
-        }
-        final seasonHeading =
-            seasonContainer?.querySelector('[data-bs-target]')?.text ?? '';
-        final seasonTag = RegExp(
-          r'(?:season|فصل)\s*0*(\d+)',
-          caseSensitive: false,
-        ).firstMatch(seasonHeading);
-        final buttonEpisode = RegExp(
-          r'(?:episode|ep|قسمت)\s*0*(\d+)',
-          caseSensitive: false,
-        ).firstMatch(context);
-        final linkedSeason = episodeTag != null
-            ? int.tryParse(episodeTag[1]!)
-            : int.tryParse(seasonTag?.group(1) ?? '');
-        final linkedEpisode = episodeTag != null
-            ? int.tryParse(episodeTag[2]!)
-            : int.tryParse(buttonEpisode?.group(1) ?? '');
-        if (linkedSeason != season || linkedEpisode != episode) continue;
-      }
+      final key = series ? _episodeFor(anchor, filename) : (null, null);
+      if (key == null || !seen.add((key, uri))) continue;
+      final (season, episode) = key;
+      final specs = downloads.putIfAbsent(key, () => []);
       final quality = RegExp(
         r'(2160|1440|1080|720|480|360)p',
         caseSensitive: false,
@@ -336,7 +398,7 @@ class Film2MediaProvider implements SourceProvider {
         season?.toString() ?? '0',
         episode?.toString() ?? '0',
         quality ?? 'audio',
-        '$index',
+        '${specs.length}',
       ].join(':');
       specs.add(
         SourceSpec(
@@ -351,9 +413,98 @@ class Film2MediaProvider implements SourceProvider {
           cacheKey: stableKey,
         ),
       );
-      index++;
     }
-    return specs;
+    return {
+      for (final entry in downloads.entries)
+        entry.key: List<SourceSpec>.unmodifiable(entry.value),
+    };
+  }
+
+  static (int, int)? _episodeFor(Element anchor, String filename) {
+    var seasonContainer = anchor.parent;
+    while (seasonContainer != null &&
+        !seasonContainer.classes.contains('download-season')) {
+      seasonContainer = seasonContainer.parent;
+    }
+    final heading = seasonContainer?.querySelector('[data-bs-target]');
+    final seasonFromHeading = _seasonFromHeading(
+      heading?.nodes.firstOrNull?.text ?? heading?.text ?? '',
+    );
+    final fileTag = _episodeTag.firstMatch(filename);
+    final parent = anchor.parent;
+    final rowText = _normalizeDigits(
+      parent == null || parent.classes.contains('series-downloaditems')
+          ? anchor.text
+          : parent.text,
+    );
+    final rowTag = _episodeTag.firstMatch(rowText);
+    final episodeFromLabel = _number(
+      _episodeLabel.firstMatch(rowText)?.group(1),
+    );
+    final season =
+        _number(fileTag?.group(1)) ??
+        _number(rowTag?.group(1)) ??
+        seasonFromHeading;
+    final episode =
+        _number(fileTag?.group(2)) ??
+        _number(rowTag?.group(2)) ??
+        episodeFromLabel;
+    if (season == null ||
+        episode == null ||
+        (seasonFromHeading != null && seasonFromHeading != season) ||
+        (episodeFromLabel != null && episodeFromLabel != episode) ||
+        (rowTag != null &&
+            (_number(rowTag.group(1)) != season ||
+                _number(rowTag.group(2)) != episode))) {
+      return null;
+    }
+    return (season, episode);
+  }
+
+  static final _episodeTag = RegExp(
+    r's(\d{1,3})[ ._-]*e(\d{1,3})(?!\d)',
+    caseSensitive: false,
+  );
+  static final _episodeLabel = RegExp(
+    r'(?:episode|ep|قسمت)\s*0*(\d+)',
+    caseSensitive: false,
+  );
+  static final _seasonLabel = RegExp(
+    r'(?:season|فصل)\s*0*(\d+)',
+    caseSensitive: false,
+  );
+  static const _seasonOrdinals = [
+    'اول',
+    'دوم',
+    'سوم',
+    'چهارم',
+    'پنجم',
+    'ششم',
+    'هفتم',
+    'هشتم',
+    'نهم',
+    'دهم',
+  ];
+
+  static int? _number(String? value) =>
+      value == null ? null : int.tryParse(value);
+
+  static int? _seasonFromHeading(String heading) {
+    final text = _normalizeDigits(heading);
+    final number = _number(_seasonLabel.firstMatch(text)?.group(1));
+    if (number != null) return number;
+    for (final (index, word) in _seasonOrdinals.indexed) {
+      if (text.trimLeft().startsWith('فصل $word')) return index + 1;
+    }
+    return null;
+  }
+
+  static String _normalizeDigits(String text) {
+    const digits = '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩';
+    return text.replaceAllMapped(
+      RegExp('[$digits]'),
+      (match) => '${digits.indexOf(match[0]!) % 10}',
+    );
   }
 
   static final _mediaFile = RegExp(
@@ -363,7 +514,27 @@ class Film2MediaProvider implements SourceProvider {
 }
 
 class _Film2MediaTitle {
-  const _Film2MediaTitle(this.item, this.page);
+  const _Film2MediaTitle(this.item, this.page, this.localizedTitle);
   final MediaItem item;
   final Uri page;
+  final String localizedTitle;
+}
+
+typedef _DownloadInventory = Map<(int?, int?), List<SourceSpec>>;
+
+class _Film2MediaInventory {
+  _Film2MediaInventory({
+    required this.show,
+    required this.origin,
+    required this.site,
+    required this.session,
+    required this.downloads,
+  });
+
+  final (String, String?, int?) show;
+  final Uri origin;
+  final Uri site;
+  final int session;
+  final _DownloadInventory downloads;
+  final age = Stopwatch()..start();
 }

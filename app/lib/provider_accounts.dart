@@ -127,7 +127,7 @@ Widget providersPage({
       UiProviderAccount(
         id: 'digimoviez',
         name: 'DigiMoviez',
-        login: UiProviderLogin.credentials,
+        login: UiProviderLogin.qr,
         buyUrl: providerBuyUrls['digimoviez'],
         loggedIn: await digiMoviez.signedIn,
         domain: _domainOf(domains, 'digimoviez', 'https://digimoviez.com'),
@@ -214,8 +214,6 @@ Widget providersPage({
         await subtitles.saveKey(id, user);
       } else if (id == 'moviejavan') {
         await movieJavan.signIn(user, password);
-      } else if (id == 'digimoviez') {
-        await digiMoviez.signIn(user, password);
       }
       return null;
     } on ContentSourceFailure catch (error) {
@@ -224,17 +222,46 @@ Widget providersPage({
     }
   },
   onStartQr: (id) async {
-    final login = await thirtyNama.startQrLogin();
-    return UiQrLogin(code: login.code, url: login.url);
+    switch (id) {
+      case 'digimoviez':
+        final login = await digiMoviez.startQrLogin();
+        return UiQrLogin(
+          code: login.code,
+          url: login.url,
+          expiresIn: const Duration(minutes: 2),
+          pollEvery: const Duration(seconds: 2),
+          onCancel: () => digiMoviez.cancelQrLogin(login.code),
+        );
+      case 'thirtynama':
+        final login = await thirtyNama.startQrLogin();
+        return UiQrLogin(
+          code: login.code,
+          url: login.url,
+          onCancel: () => thirtyNama.cancelQrLogin(login.code),
+        );
+      default:
+        throw UnsupportedError('Provider $id does not support QR sign-in.');
+    }
   },
   onPollQr: (id, login) async {
     try {
-      final done = await thirtyNama.pollQrLogin(login.code);
+      final done = switch (id) {
+        'digimoviez' => await digiMoviez.pollQrLogin(login.code),
+        'thirtynama' => await thirtyNama.pollQrLogin(login.code),
+        _ => throw UnsupportedError(
+          'Provider $id does not support QR sign-in.',
+        ),
+      };
       // Never the code or the token: only whether the sign-in went through.
       logger.debug('$id QR poll: success=$done');
       return done;
-    } on Object catch (error, stack) {
-      logger.warn('$id QR poll failed', error: error, stack: stack);
+    } on Object catch (error) {
+      logger.warn(
+        '$id QR poll failed',
+        error: error is ContentSourceFailure
+            ? error.code
+            : error.runtimeType.toString(),
+      );
       rethrow;
     }
   },
@@ -242,6 +269,7 @@ Widget providersPage({
     'film2media' => film2media.signOut(),
     'thirtynama' => thirtyNama.signOut(),
     'moviejavan' => movieJavan.signOut(),
+    'digimoviez' => digiMoviez.signOut(),
     SubtitleAccounts.ccloud => () async {
       await subtitles.signOut(id);
       cCloud.updateApiKey(null);
@@ -250,7 +278,7 @@ Widget providersPage({
     SubtitleAccounts.subdl ||
     SubtitleAccounts.subsource ||
     SubtitleAccounts.openSubtitles => subtitles.signOut(id),
-    _ => digiMoviez.signOut(),
+    _ => Future<void>.value(),
   },
   onBuy: (url) => openBuyUrl(url, logger),
 );
