@@ -241,6 +241,24 @@ class PackageSecretAuditTest(unittest.TestCase):
                 )
         self.assertEqual(sensitive_categories("unrelated.dll", header + b"\x00", []), ("private-key",))
 
+    def test_android_libmpv_parser_literals_do_not_hide_pem_or_key_bodies(self):
+        header = b"-----BEGIN PRIVATE KEY-----"
+        for name in (
+            "lib/arm64-v8a/libmpv.so",
+            "lib/armeabi-v7a/libmpv.so",
+            "lib/x86_64/libmpv.so",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    sensitive_categories(name, header + b"\n\x00", [], allow_android_mbedtls_marker=True), ()
+                )
+                self.assertEqual(
+                    sensitive_categories(
+                        name, header + b"\nQUJDREVGR0g=\n\x00", [], allow_android_mbedtls_marker=True
+                    ),
+                    ("private-key",),
+                )
+
 
     def test_classifies_findings_without_returning_match_values(self):
         categories = sensitive_categories(
@@ -305,10 +323,10 @@ class PackageSecretAuditTest(unittest.TestCase):
                 1,
             )
 
-    def test_rejects_changed_bytes_at_known_marker_path(self):
+    def test_rejects_pem_body_at_known_marker_path(self):
         name = "lib/arm64-v8a/libmpv.so"
         audited_bytes = b"\x7fELF\x00-----BEGIN RSA PRIVATE KEY-----\x00"
-        changed_bytes = audited_bytes + b"changed"
+        changed_bytes = b"\x7fELF\x00-----BEGIN RSA PRIVATE KEY-----\nQUJDREVGR0g=\n"
         allowlist = {name: hashlib.sha256(audited_bytes).hexdigest()}
 
         with patch("tool.audit_release_artifact.KNOWN_MBEDTLS_MARKER_LIBS", allowlist):

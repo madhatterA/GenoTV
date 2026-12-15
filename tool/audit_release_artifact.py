@@ -187,7 +187,7 @@ def sensitive_categories(
             is_mbedtls_binary = name == "libmpv-2.dll" or name.endswith((
                 "/Mbedcrypto.framework/Mbedcrypto",
                 "/Mbedcrypto.framework/Versions/A/Mbedcrypto",
-            ))
+            )) or (allow_android_mbedtls_marker and name in KNOWN_MBEDTLS_MARKER_LIBS)
             if known_mbedtls_marker_lib or (
                 is_mbedtls_binary and all(
                     MBEDTLS_PEM_LITERAL_END.match(data, marker.end()) for marker in pattern.finditer(data)
