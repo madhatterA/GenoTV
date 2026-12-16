@@ -1,7 +1,10 @@
+import contextlib
 import hashlib
 import io
 import json
+import os
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -12,6 +15,7 @@ from tool.audit_release_artifact import (
     audit_installer,
     check_android,
     file_finding_diagnostic,
+    main,
     safe_package_entry_name,
     sensitive_categories,
     sensitive_findings,
@@ -352,6 +356,59 @@ class PackageSecretAuditTest(unittest.TestCase):
 
     def test_keeps_other_secret_markers_active(self):
         self.assertEqual(sensitive_findings("assets/config.bin", b"Bearer abcdefghijklmnopqrstuvwxyz0123456789", []), 1)
+
+
+class CliRequireReuseTest(unittest.TestCase):
+    def test_android_require_reuse_forwards_flag_and_maps_status(self):
+        argv = [
+            "audit_release_artifact.py",
+            "--platform",
+            "android",
+            "--reuse-native",
+            "--require-reuse",
+            "--native-run-id",
+            "123",
+        ]
+        env = {"GITHUB_REF_NAME": "main", "GITHUB_REPOSITORY": "owner/repo"}
+        with patch.object(sys, "argv", argv), patch.dict(os.environ, env, clear=False):
+            with patch("tool.audit_release_artifact.reuse_native", return_value=True) as reuse_mock:
+                self.assertEqual(main(), 0)
+            reuse_mock.assert_called_once_with("123", "android", "", "main", "owner/repo", True, relabel="")
+
+            with patch("tool.audit_release_artifact.reuse_native", return_value=False) as reuse_mock:
+                self.assertEqual(main(), 1)
+            reuse_mock.assert_called_once_with("123", "android", "", "main", "owner/repo", True, relabel="")
+
+    def test_windows_require_reuse_forwards_flag(self):
+        argv = [
+            "audit_release_artifact.py",
+            "--platform",
+            "windows",
+            "--reuse-native",
+            "--require-reuse",
+            "--native-run-id",
+            "123",
+        ]
+        env = {"GITHUB_REF_NAME": "main", "GITHUB_REPOSITORY": "owner/repo"}
+        with patch.object(sys, "argv", argv), patch.dict(os.environ, env, clear=False):
+            with patch("tool.audit_release_artifact.reuse_native", return_value=True) as reuse_mock:
+                self.assertEqual(main(), 0)
+            reuse_mock.assert_called_once_with("123", "windows", "", "main", "owner/repo", True, relabel="")
+
+    def test_macos_require_reuse_exits_with_parser_error(self):
+        argv = [
+            "audit_release_artifact.py",
+            "--platform",
+            "macos",
+            "--reuse-native",
+            "--require-reuse",
+            "--native-run-id",
+            "123",
+        ]
+        with patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as raised:
+                main()
+        self.assertEqual(raised.exception.code, 2)
 
 
 if __name__ == "__main__":

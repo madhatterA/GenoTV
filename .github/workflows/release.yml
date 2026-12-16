@@ -22,6 +22,21 @@ on:
         required: false
         default: false
         type: boolean
+      targets:
+        description: Platform targets to build
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - android
+          - apple
+          - windows
+      require-android-native-reuse:
+        description: Fail before Android source compilation if its artifact from native-run-id cannot be reused
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -33,6 +48,7 @@ env:
 
 jobs:
   macos:
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'apple' }}
     runs-on: macos-26
     timeout-minutes: 330
     steps:
@@ -118,6 +134,7 @@ jobs:
           retention-days: 90
 
   apple-mobile:
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'apple' }}
     runs-on: macos-26
     timeout-minutes: 330
     strategy:
@@ -292,6 +309,7 @@ jobs:
           retention-days: 90
 
   android:
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'android' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     steps:
@@ -303,7 +321,12 @@ jobs:
           NATIVE_RUN_ID: ${{ inputs['native-run-id'] }}
           NATIVE_PLATFORM: android
           NATIVE_LABEL: ${{ inputs['native-label'] }}
-        run: python3 tool/audit_release_artifact.py --reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --relabel "${{ inputs.version }}" --native-run-id "$NATIVE_RUN_ID"
+          REQUIRE_NATIVE_REUSE: ${{ inputs['require-android-native-reuse'] }}
+        shell: bash
+        run: |
+          args=(--reuse-native --platform "$NATIVE_PLATFORM" --label "$NATIVE_LABEL" --relabel "${{ inputs.version }}" --native-run-id "$NATIVE_RUN_ID")
+          if [[ "${REQUIRE_NATIVE_REUSE:-false}" == true ]]; then args+=(--require-reuse); fi
+          python3 tool/audit_release_artifact.py "${args[@]}"
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
         if: steps.native_reuse.outputs.hit != 'true'
         with:
@@ -365,6 +388,7 @@ jobs:
           retention-days: 90
 
   windows:
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'windows' }}
     runs-on: windows-2025
     timeout-minutes: 330
     steps:
@@ -441,7 +465,7 @@ jobs:
 
   apps:
     needs: [macos, apple-mobile]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (inputs.targets == 'all' || inputs.targets == 'apple') }}
     strategy:
       fail-fast: false
       matrix:
@@ -637,6 +661,7 @@ jobs:
           retention-days: 30
 
   windows-app:
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'windows' }}
     needs: windows
     strategy:
       matrix:
@@ -649,6 +674,7 @@ jobs:
     steps: *package-steps
 
   android-apps:
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'android' }}
     needs: android
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -685,10 +711,20 @@ jobs:
           fi
           test -n "$sdkmanager" && test -x "$sdkmanager" || { echo 'Android sdkmanager not found under ANDROID_HOME/cmdline-tools' >&2; exit 1; }
           yes | "$sdkmanager" --licenses >/dev/null || true
-          "$sdkmanager" "ndk;25.2.9519653" "ndk;28.2.13676358"
-          mkdir -p "$HOME/.gradle/init.d"
+          for attempt in 1 2 3; do
+            if "$sdkmanager" "ndk;25.2.9519653" "ndk;28.2.13676358" "cmake;3.22.1"; then
+              break
+            fi
+            if (( attempt == 3 )); then
+              echo "Android SDK package installation failed after ${attempt} attempts" >&2
+              exit 1
+            fi
+            sleep "$((attempt * 10))"
+          done
+          gradle_init_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$gradle_init_dir"
           cp "$GITHUB_WORKSPACE/tool/gradle-central-mirror.init.gradle" \
-            "$HOME/.gradle/init.d/genotv-central-mirror.gradle"
+            "$gradle_init_dir/genotv-central-mirror.gradle"
           set +x
           umask 077
           signing_password="$(openssl rand -hex 24)"
@@ -709,16 +745,25 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GENOTV_BUILD_ROOT/app"
-          flutter pub get --enforce-lockfile
+          for attempt in 1 2 3; do
+            if flutter pub get --enforce-lockfile; then
+              break
+            fi
+            if (( attempt == 3 )); then
+              echo "flutter pub get failed after ${attempt} attempts" >&2
+              exit 1
+            fi
+            sleep "$((attempt * 15))"
+          done
           build_apk() {
             local platform="$1"
             shift
             local attempt
-            for attempt in 1 2 3 4 5; do
+            for attempt in 1 2 3; do
               if flutter build apk --release --no-pub --target-platform "$platform" --build-name=0.4.2-alpha --build-number="$BUILD_NUMBER" "$@"; then
                 return 0
               fi
-              if (( attempt == 5 )); then
+              if (( attempt == 3 )); then
                 echo "Android package build failed after ${attempt} attempts" >&2
                 return 1
               fi
