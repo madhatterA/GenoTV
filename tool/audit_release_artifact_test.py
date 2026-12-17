@@ -12,10 +12,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tool.audit_release_artifact import (
+    _reuse_native_from_run,
     audit_installer,
     check_android,
+    check_apple,
+    check_version_parity,
     file_finding_diagnostic,
     main,
+    read_debug_log_default_version,
+    read_pubspec_version,
     safe_package_entry_name,
     sensitive_categories,
     sensitive_findings,
@@ -373,11 +378,15 @@ class CliRequireReuseTest(unittest.TestCase):
         with patch.object(sys, "argv", argv), patch.dict(os.environ, env, clear=False):
             with patch("tool.audit_release_artifact.reuse_native", return_value=True) as reuse_mock:
                 self.assertEqual(main(), 0)
-            reuse_mock.assert_called_once_with("123", "android", "", "main", "owner/repo", True, relabel="")
+            reuse_mock.assert_called_once_with(
+                "123", "android", "", "main", "owner/repo", True, relabel="", artifact_prefix="GenoTV"
+            )
 
             with patch("tool.audit_release_artifact.reuse_native", return_value=False) as reuse_mock:
                 self.assertEqual(main(), 1)
-            reuse_mock.assert_called_once_with("123", "android", "", "main", "owner/repo", True, relabel="")
+            reuse_mock.assert_called_once_with(
+                "123", "android", "", "main", "owner/repo", True, relabel="", artifact_prefix="GenoTV"
+            )
 
     def test_windows_require_reuse_forwards_flag(self):
         argv = [
@@ -393,9 +402,11 @@ class CliRequireReuseTest(unittest.TestCase):
         with patch.object(sys, "argv", argv), patch.dict(os.environ, env, clear=False):
             with patch("tool.audit_release_artifact.reuse_native", return_value=True) as reuse_mock:
                 self.assertEqual(main(), 0)
-            reuse_mock.assert_called_once_with("123", "windows", "", "main", "owner/repo", True, relabel="")
+            reuse_mock.assert_called_once_with(
+                "123", "windows", "", "main", "owner/repo", True, relabel="", artifact_prefix="GenoTV"
+            )
 
-    def test_macos_require_reuse_exits_with_parser_error(self):
+    def test_macos_require_reuse_forwards_flag(self):
         argv = [
             "audit_release_artifact.py",
             "--platform",
@@ -405,10 +416,278 @@ class CliRequireReuseTest(unittest.TestCase):
             "--native-run-id",
             "123",
         ]
+        env = {"GITHUB_REF_NAME": "main", "GITHUB_REPOSITORY": "owner/repo"}
+        with patch.object(sys, "argv", argv), patch.dict(os.environ, env, clear=False):
+            with patch("tool.audit_release_artifact.reuse_native", return_value=True) as reuse_mock:
+                self.assertEqual(main(), 0)
+            reuse_mock.assert_called_once_with(
+                "123", "macos", "", "main", "owner/repo", True, relabel="", artifact_prefix="GenoTV"
+            )
+
+    def test_ios_and_tvos_require_reuse_and_artifact_prefix_forward(self):
+        env = {"GITHUB_REF_NAME": "main", "GITHUB_REPOSITORY": "owner/repo"}
+        for platform in ("ios", "tvos"):
+            with self.subTest(platform=platform):
+                argv = [
+                    "audit_release_artifact.py",
+                    "--platform",
+                    platform,
+                    "--reuse-native",
+                    "--require-reuse",
+                    "--artifact-prefix",
+                    "GenoTV-Test",
+                    "--native-run-id",
+                    "123",
+                ]
+                with patch.object(sys, "argv", argv), patch.dict(os.environ, env, clear=False):
+                    with patch("tool.audit_release_artifact.reuse_native", return_value=True) as reuse_mock:
+                        self.assertEqual(main(), 0)
+                    reuse_mock.assert_called_once_with(
+                        "123",
+                        platform,
+                        "",
+                        "main",
+                        "owner/repo",
+                        True,
+                        relabel="",
+                        artifact_prefix="GenoTV-Test",
+                    )
+
+    def test_non_native_platform_require_reuse_exits_with_parser_error(self):
+        argv = [
+            "audit_release_artifact.py",
+            "--platform",
+            "macos-dmg",
+            "--reuse-native",
+            "--require-reuse",
+            "--native-run-id",
+            "123",
+        ]
         with patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit) as raised:
                 main()
         self.assertEqual(raised.exception.code, 2)
+
+    def test_reuse_native_lookup_uses_custom_artifact_prefix(self):
+        commit = "a" * 40
+        run_payload = {
+            "id": 123,
+            "head_branch": "main",
+            "event": "workflow_dispatch",
+            "path": ".github/workflows/release.yml",
+            "head_sha": commit,
+        }
+        jobs_payload = {
+            "jobs": [
+                {
+                    "name": "apple-mobile (tvos)",
+                    "conclusion": "success",
+                    "run_id": 123,
+                    "head_sha": commit,
+                }
+            ]
+        }
+        artifacts_payload = {
+            "artifacts": [
+                {
+                    "name": "GenoTV-Test-native-tvos-v0.4.3-alpha",
+                    "expired": True,
+                    "workflow_run": {"id": 123, "head_sha": commit, "head_branch": "main"},
+                }
+            ]
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            with patch(
+                "tool.audit_release_artifact._github_json",
+                side_effect=(run_payload, jobs_payload, artifacts_payload),
+            ):
+                reason = _reuse_native_from_run(
+                    "123",
+                    "tvos",
+                    "v0.4.3-alpha",
+                    "main",
+                    "owner/repo",
+                    "tok",
+                    Path(temporary) / "work",
+                    "",
+                    artifact_prefix="GenoTV-Test",
+                )
+            self.assertEqual(reason, "artifact inventory: matching artifact expired")
+
+            with patch(
+                "tool.audit_release_artifact._github_json",
+                side_effect=(run_payload, jobs_payload, artifacts_payload),
+            ):
+                default_reason = _reuse_native_from_run(
+                    "123",
+                    "tvos",
+                    "v0.4.3-alpha",
+                    "main",
+                    "owner/repo",
+                    "tok",
+                    Path(temporary) / "work",
+                    "",
+                )
+            self.assertEqual(default_reason, "artifact inventory: matching artifact not found")
+
+
+class VersionParityAuditTest(unittest.TestCase):
+    def _write_repo(
+        self,
+        root: Path,
+        *,
+        app_version: str = "0.4.1+16",
+        test_app_version: str = "0.4.1+16",
+        debug_log_version: str = "0.4.1+16",
+    ) -> None:
+        (root / "app").mkdir(parents=True, exist_ok=True)
+        (root / "test_app").mkdir(parents=True, exist_ok=True)
+        (root / "packages/core/lib/src/logging").mkdir(parents=True, exist_ok=True)
+        (root / "app/pubspec.yaml").write_text(f"name: video_player\nversion: {app_version}\n", encoding="utf-8")
+        (root / "test_app/pubspec.yaml").write_text(
+            f"name: genotv_test\nversion: {test_app_version}\n", encoding="utf-8"
+        )
+        (root / "packages/core/lib/src/logging/debug_log.dart").write_text(
+            "const _raw = String.fromEnvironment(\n"
+            "  'GENOTV_APP_VERSION',\n"
+            f"  defaultValue: '{debug_log_version}',\n"
+            ");\n",
+            encoding="utf-8",
+        )
+
+    def test_current_repository_passes_version_parity(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        test_pubspec = repo_root / "test_app/pubspec.yaml"
+        version = check_version_parity(repo_root, require_test_app=test_pubspec.exists())
+        self.assertEqual(version, read_pubspec_version(repo_root / "app/pubspec.yaml"))
+        if test_pubspec.exists():
+            self.assertEqual(version, read_pubspec_version(test_pubspec))
+        self.assertEqual(
+            version,
+            read_debug_log_default_version(repo_root / "packages/core/lib/src/logging/debug_log.dart"),
+        )
+        self.assertNotEqual(version, "0.4.0+2")
+
+    def test_rejects_mismatched_test_app_version(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_repo(root, app_version="0.4.3+1", test_app_version="0.4.0+20", debug_log_version="0.4.3+1")
+            with self.assertRaisesRegex(RuntimeError, r"test_app/pubspec\.yaml"):
+                check_version_parity(root)
+
+    def test_rejects_mismatched_debug_log_fallback_and_stale_version(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_repo(root, app_version="0.4.3+1", test_app_version="0.4.3+1", debug_log_version="0.4.0+2")
+            with self.assertRaisesRegex(RuntimeError, r"Stale version fallback '0\.4\.0\+2'"):
+                check_version_parity(root)
+
+            self._write_repo(root, app_version="0.4.3+1", test_app_version="0.4.3+1", debug_log_version="0.4.2+1")
+            with self.assertRaisesRegex(RuntimeError, r"debug_log\.dart defaultValue"):
+                check_version_parity(root)
+
+    def test_rejects_missing_or_mismatched_genotv_app_version(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_repo(root, app_version="0.4.3+2", test_app_version="0.4.3+2", debug_log_version="0.4.3+2")
+            self.assertEqual(
+                check_version_parity(root, expected_app_version="0.4.3+2", require_app_version=True),
+                "0.4.3+2",
+            )
+            with self.assertRaisesRegex(RuntimeError, r"GENOTV_APP_VERSION is missing or empty"):
+                check_version_parity(root, expected_app_version="", require_app_version=True)
+            with self.assertRaisesRegex(RuntimeError, r"GENOTV_APP_VERSION"):
+                check_version_parity(root, expected_app_version="0.4.1+16", require_app_version=True)
+
+    def test_cli_check_version_parity_maps_exit_status(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_repo(root, app_version="0.4.3+5", test_app_version="0.4.3+5", debug_log_version="0.4.3+5")
+            ok_argv = [
+                "audit_release_artifact.py",
+                "--check-version-parity",
+                "--repo-root",
+                str(root),
+                "--expected-app-version",
+                "0.4.3+5",
+                "--require-app-version",
+            ]
+            with patch.object(sys, "argv", ok_argv), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(), 0)
+
+            missing_argv = [
+                "audit_release_artifact.py",
+                "--check-version-parity",
+                "--repo-root",
+                str(root),
+                "--require-app-version",
+            ]
+            with patch.object(sys, "argv", missing_argv), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(), 1)
+
+    def test_version_parity_without_test_app_respects_require_test_app_flag(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "app").mkdir(parents=True, exist_ok=True)
+            (root / "packages/core/lib/src/logging").mkdir(parents=True, exist_ok=True)
+            (root / "app/pubspec.yaml").write_text("name: video_player\nversion: 0.4.3+6\n", encoding="utf-8")
+            (root / "packages/core/lib/src/logging/debug_log.dart").write_text(
+                "const _raw = String.fromEnvironment(\n"
+                "  'GENOTV_APP_VERSION',\n"
+                "  defaultValue: '0.4.3+6',\n"
+                ");\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                check_version_parity(root, expected_app_version="0.4.3+6", require_test_app=False),
+                "0.4.3+6",
+            )
+            with self.assertRaisesRegex(RuntimeError, r"test_app/pubspec\.yaml missing"):
+                check_version_parity(root, expected_app_version="0.4.3+6", require_test_app=True)
+
+            ok_argv = [
+                "audit_release_artifact.py",
+                "--check-version-parity",
+                "--repo-root",
+                str(root),
+                "--expected-app-version",
+                "0.4.3+6",
+                "--require-app-version",
+            ]
+            with patch.object(sys, "argv", ok_argv), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(), 0)
+
+            strict_argv = [*ok_argv, "--require-test-app"]
+            with patch.object(sys, "argv", strict_argv), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(), 1)
+
+    def test_check_apple_and_android_enforce_expected_version(self):
+        import plistlib
+
+        plist = plistlib.dumps(
+            {
+                "CFBundleIdentifier": "com.genotv.videoplayer",
+                "CFBundleShortVersionString": "0.4.1",
+                "CFBundleVersion": "16",
+            }
+        )
+        check_apple("tvos", [("Payload/Runner.app/Info.plist", plist)], expected_version="0.4.1+16")
+        with self.assertRaisesRegex(RuntimeError, "CFBundleShortVersionString"):
+            check_apple("tvos", [("Payload/Runner.app/Info.plist", plist)], expected_version="0.4.3+16")
+        with self.assertRaisesRegex(RuntimeError, "CFBundleVersion"):
+            check_apple("tvos", [("Payload/Runner.app/Info.plist", plist)], expected_version="0.4.1+99")
+
+        badging = (
+            "package: name='com.genotv.video_player' versionCode='16' versionName='0.4.1'\n"
+            "native-code: 'arm64-v8a'\n"
+        )
+        with patch("tool.audit_release_artifact.locate_tool", side_effect=lambda name: name), patch(
+            "tool.audit_release_artifact.subprocess.check_output",
+            side_effect=(badging, "CN=GenoTV CI Ephemeral", badging),
+        ):
+            check_android(Path("tv.apk"), "android-tv-64", expected_version="0.4.1+16")
+            with self.assertRaisesRegex(RuntimeError, "versionName"):
+                check_android(Path("tv.apk"), "android-tv-64", expected_version="0.4.3+16")
 
 
 if __name__ == "__main__":
