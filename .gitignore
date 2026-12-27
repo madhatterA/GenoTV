@@ -70,3 +70,5 @@ packages/ui/test/failures/
 !.env.example
 *.pem
 *.key
+
+.build/
